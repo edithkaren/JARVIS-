@@ -1,0 +1,212 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile, OS preferences, and emergency stop state.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "voiceEnabled": { "type": "boolean" },
+        "preferredVoice": { "type": "string", "enum": ["Kore", "Puck", "Charon", "Fenrir", "Zephyr"] },
+        "voicePitch": { "type": "number", "minimum": -6, "maximum": 6 },
+        "voiceSpeed": { "type": "number", "minimum": 0.75, "maximum": 1.5 },
+        "wakePhrases": { "type": "array", "description": "Up to 8 personalized wake-up activation phrases" },
+        "emergencyStop": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "voiceEnabled", "preferredVoice", "emergencyStop", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Conversation thread owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "activeAgentId": { "type": "string", "maxLength": 64 },
+        "lastMessagePreview": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "activeAgentId", "lastMessagePreview", "createdAt", "updatedAt"]
+    },
+    "ConversationMessage": {
+      "title": "ConversationMessage",
+      "description": "Individual message inside a conversation thread.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["user", "assistant", "system"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 32000 },
+        "agentId": { "type": "string", "maxLength": 64 },
+        "epistemicLabel": { "type": "string", "enum": ["verified", "retrieved", "inferred", "mixed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "role", "content", "agentId", "epistemicLabel", "createdAt"]
+    },
+    "MemoryItem": {
+      "title": "MemoryItem",
+      "description": "Persistent 3-layer semantic memory record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "layer": { "type": "string", "enum": ["short_term", "long_term", "knowledge"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 16000 },
+        "sourceType": { "type": "string", "enum": ["verified", "retrieved", "inferred"] },
+        "tags": { "type": "array", "description": "Up to 10 tags" },
+        "embedding": { "type": "array", "description": "Semantic vector array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "layer", "title", "content", "sourceType", "tags", "embedding", "createdAt", "updatedAt"]
+    },
+    "TaskItem": {
+      "title": "TaskItem",
+      "description": "Actionable user task or reminder.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["todo", "in_progress", "completed", "cancelled"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "dueAt": { "type": "string", "maxLength": 64 },
+        "agentId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "description", "status", "priority", "dueAt", "agentId", "createdAt", "updatedAt"]
+    },
+    "AutomationWorkflow": {
+      "title": "AutomationWorkflow",
+      "description": "User-configured scheduled or triggered workflow.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "triggerType": { "type": "string", "enum": ["schedule", "webhook", "manual"] },
+        "scheduleExpr": { "type": "string", "maxLength": 64 },
+        "targetAgent": { "type": "string", "maxLength": 64 },
+        "actionPrompt": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "enabled": { "type": "boolean" },
+        "lastOutput": { "type": "string", "maxLength": 8000 },
+        "status": { "type": "string", "enum": ["idle", "running", "succeeded", "failed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "triggerType", "scheduleExpr", "targetAgent", "actionPrompt", "enabled", "lastOutput", "status", "createdAt", "updatedAt"]
+    },
+    "AgentRun": {
+      "title": "AgentRun",
+      "description": "Execution log for specialized agents.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agentId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "agentName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "intent": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "status": { "type": "string", "enum": ["running", "awaiting_confirmation", "completed", "failed", "halted"] },
+        "inputSummary": { "type": "string", "maxLength": 2000 },
+        "outputSummary": { "type": "string", "maxLength": 16000 },
+        "durationMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "agentId", "agentName", "intent", "status", "inputSummary", "outputSummary", "durationMs", "createdAt", "updatedAt"]
+    },
+    "KnowledgeDoc": {
+      "title": "KnowledgeDoc",
+      "description": "Saved document, dataset summary, or research report.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "docType": { "type": "string", "enum": ["document", "research_report", "dataset", "note"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 48000 },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "mimeType": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "docType", "content", "summary", "mimeType", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable security and action execution audit log.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "resource": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "riskLevel": { "type": "string", "enum": ["low", "medium", "high"] },
+        "approved": { "type": "boolean" },
+        "details": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "action", "resource", "riskLevel", "approved", "details", "createdAt"]
+    },
+    "AgentSequence": {
+      "title": "AgentSequence",
+      "description": "User-configured multi-agent quick-launch sequence.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 240 },
+        "steps": { "type": "array", "description": "Ordered list of 1 to 6 agent steps" },
+        "lastRunStatus": { "type": "string", "enum": ["idle", "running", "completed", "failed"] },
+        "lastRunSummary": { "type": "string", "maxLength": 4000 },
+        "runCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "description", "steps", "lastRunStatus", "lastRunSummary", "runCount", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and preferences isolated to owner."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "User-owned conversation threads."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ConversationMessage" },
+      "description": "Messages inside an owned conversation."
+    },
+    "/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/MemoryItem" },
+      "description": "Persistent semantic memories across short-term, long-term, and knowledge layers."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskItem" },
+      "description": "User tasks and reminders."
+    },
+    "/automations/{automationId}": {
+      "schema": { "$ref": "#/entities/AutomationWorkflow" },
+      "description": "Automated multi-agent workflows."
+    },
+    "/agentRuns/{runId}": {
+      "schema": { "$ref": "#/entities/AgentRun" },
+      "description": "Agent execution logs and statuses."
+    },
+    "/knowledgeDocs/{docId}": {
+      "schema": { "$ref": "#/entities/KnowledgeDoc" },
+      "description": "Knowledge base documents and research reports."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable security and confirmation audit log."
+    },
+    "/agentSequences/{sequenceId}": {
+      "schema": { "$ref": "#/entities/AgentSequence" },
+      "description": "Custom multi-agent quick-launch sequences owned by a user."
+    }
+  }
+}

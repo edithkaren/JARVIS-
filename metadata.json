@@ -1,0 +1,6 @@
+{
+  "name": "JARVIS AI",
+  "description": "Autonomous Multimodal Personal AI Operating System with multi-agent orchestration, semantic memory, real-time voice, and Google Workspace integrations.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

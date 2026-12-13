@@ -1,0 +1,1148 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import { ConfirmationModal } from './components/ConfirmationModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { HudModeToolbar } from './components/HudModeToolbar';
+import { JarvisCore3D } from './components/JarvisCore3D';
+import { Sidebar } from './components/Sidebar';
+import { StarkHudOverlay } from './components/StarkHudOverlay';
+import { TopBar } from './components/TopBar';
+import { AgentsView } from './components/views/AgentsView';
+import { AutomationView } from './components/views/AutomationView';
+import { ChatView } from './components/views/ChatView';
+import { DashboardView } from './components/views/DashboardView';
+import { IntegrationsView } from './components/views/IntegrationsView';
+import { KnowledgeView } from './components/views/KnowledgeView';
+import { MemoryView } from './components/views/MemoryView';
+import { ResearchView } from './components/views/ResearchView';
+import { SettingsView } from './components/views/SettingsView';
+import { TasksView } from './components/views/TasksView';
+import { VoiceView } from './components/views/VoiceView';
+import { authedFetch, connectJarvisWebSocket } from './lib/apiClient';
+import {
+  authorizeWorkspaceScopes,
+  getWorkspaceAccessToken,
+  logout,
+  resetGoogleSignIn,
+  signInWithGoogle,
+  subscribeAuth,
+} from './lib/firebase';
+import {
+  addConversationMessage,
+  createAuditLog,
+  createConversation,
+  createKnowledgeDoc,
+  createMemoryRecord,
+  createTaskRecord,
+  ensureUserProfile,
+  logAgentRun,
+  subscribeAgentRuns,
+  subscribeAgentSequences,
+  subscribeAutomations,
+  subscribeConversations,
+  subscribeKnowledgeDocs,
+  subscribeMemories,
+  subscribeMessages,
+  subscribeTasks,
+  updateConversationMeta,
+  updateTaskRecord,
+  updateUserPreferences,
+} from './lib/firestoreService';
+import { playAutoHudClick, playStarkCue } from './lib/starkSound';
+import {
+  clampVoicePitch,
+  clampVoiceSpeed,
+  createVoiceAudioController,
+  type VoiceAudioController,
+} from './lib/voiceAudio';
+import { DoubleClapWakeDetector } from './lib/wakeDetector';
+import { useJarvisStore } from './store/useJarvisStore';
+import type {
+  AgentId,
+  AgentRunRecord,
+  AgentSequenceRecord,
+  AutomationRecord,
+  ChatAttachment,
+  ChatMessageRecord,
+  ConversationRecord,
+  GroundingSource,
+  KnowledgeDocRecord,
+  MemoryRecord,
+  NavScreen,
+  PendingConfirmationAction,
+  TaskRecord,
+  UserProfileRecord,
+} from './types/jarvis';
+
+const MOBILE_SCREENS: Array<{ id: NavScreen; label: string }> = [
+  { id: 'dashboard', label: 'Dashboard' },
+  { id: 'chat', label: 'Chat' },
+  { id: 'voice', label: 'Voice' },
+  { id: 'agents', label: 'Agents' },
+  { id: 'automation', label: 'Automation' },
+  { id: 'research', label: 'Research' },
+  { id: 'knowledge', label: 'Knowledge' },
+  { id: 'integrations', label: 'Integrations' },
+  { id: 'tasks', label: 'Tasks' },
+  { id: 'memory', label: 'Memory' },
+  { id: 'settings', label: 'Settings' },
+];
+
+function JarvisShell() {
+  const activeScreen = useJarvisStore((s) => s.activeScreen);
+  const setActiveScreen = useJarvisStore((s) => s.setActiveScreen);
+  const activeConversationId = useJarvisStore((s) => s.activeConversationId);
+  const setActiveConversationId = useJarvisStore((s) => s.setActiveConversationId);
+  const pendingAction = useJarvisStore((s) => s.pendingAction);
+  const setPendingAction = useJarvisStore((s) => s.setPendingAction);
+  const setCoreState = useJarvisStore((s) => s.setCoreState);
+  const emergencyStop = useJarvisStore((s) => s.emergencyStop);
+  const setEmergencyStop = useJarvisStore((s) => s.setEmergencyStop);
+  const setWsConnected = useJarvisStore((s) => s.setWsConnected);
+  const setWorkspaceAuthorized = useJarvisStore((s) => s.setWorkspaceAuthorized);
+  const pushNotification = useJarvisStore((s) => s.pushNotification);
+  const hudViewMode = useJarvisStore((s) => s.hudViewMode);
+  const hudNeonPulse = useJarvisStore((s) => s.hudNeonPulse);
+  const wakeEnabled = useJarvisStore((s) => s.wakeEnabled);
+  const setWakeEnabled = useJarvisStore((s) => s.setWakeEnabled);
+  const setWakeState = useJarvisStore((s) => s.setWakeState);
+  const customWakePhrases = useJarvisStore((s) => s.customWakePhrases);
+  const setCustomWakePhrases = useJarvisStore((s) => s.setCustomWakePhrases);
+
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [profile, setProfile] = useState<UserProfileRecord | null>(null);
+
+  const [conversations, setConversations] = useState<ConversationRecord[]>([]);
+  const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
+  const [memories, setMemories] = useState<MemoryRecord[]>([]);
+  const [tasks, setTasks] = useState<TaskRecord[]>([]);
+  const [automations, setAutomations] = useState<AutomationRecord[]>([]);
+  const [agentRuns, setAgentRuns] = useState<AgentRunRecord[]>([]);
+  const [agentSequences, setAgentSequences] = useState<AgentSequenceRecord[]>([]);
+  const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDocRecord[]>([]);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const wakeDetectorRef = useRef<DoubleClapWakeDetector | null>(null);
+  const wakeGreetingAudioRef = useRef<VoiceAudioController | null>(null);
+
+  useEffect(() => {
+    const unsub = subscribeAuth((u, hasToken) => {
+      setUser(u);
+      setWorkspaceAuthorized(hasToken);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, [setWorkspaceAuthorized]);
+
+  // Bootstrap user profile, Firestore listeners, and WebSocket
+  useEffect(() => {
+    if (!user) {
+      setProfile(null);
+      setConversations([]);
+      setMessages([]);
+      setMemories([]);
+      setTasks([]);
+      setAutomations([]);
+      setAgentRuns([]);
+      setAgentSequences([]);
+      setKnowledgeDocs([]);
+      wsRef.current?.close();
+      wsRef.current = null;
+      setWsConnected(false);
+      return;
+    }
+
+    let cancelled = false;
+    void ensureUserProfile(user)
+      .then((prof) => {
+        if (!cancelled) {
+          setProfile(prof);
+          setCustomWakePhrases(prof.wakePhrases || ['Wake up JARVIS']);
+          if (prof.emergencyStop) {
+            setEmergencyStop(true);
+          }
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to ensure profile:', err);
+      });
+
+    const unsubConvs = subscribeConversations(user.uid, (items) => {
+      setConversations(items);
+      if (items.length > 0 && !useJarvisStore.getState().activeConversationId) {
+        setActiveConversationId(items[0].id);
+      }
+    });
+    const unsubMems = subscribeMemories(user.uid, setMemories);
+    const unsubTasks = subscribeTasks(user.uid, setTasks);
+    const unsubAutos = subscribeAutomations(user.uid, setAutomations);
+    const unsubRuns = subscribeAgentRuns(user.uid, setAgentRuns);
+    const unsubSequences = subscribeAgentSequences(user.uid, setAgentSequences);
+    const unsubDocs = subscribeKnowledgeDocs(user.uid, setKnowledgeDocs);
+
+    void connectJarvisWebSocket((evt) => {
+      if (evt.type === 'CONNECTED') {
+        setWsConnected(true);
+      } else if (evt.type === 'EMERGENCY_STOP') {
+        setEmergencyStop(Boolean(evt.halted));
+      } else if (evt.type === 'AGENT_STARTED') {
+        pushNotification({
+          title: `${String(evt.agentName || 'Agent')} started`,
+          message: String(evt.intent || ''),
+          level: 'info',
+        });
+      }
+    }).then((ws) => {
+      if (cancelled) {
+        ws?.close();
+        return;
+      }
+      if (ws) {
+        wsRef.current = ws;
+        ws.onopen = () => setWsConnected(true);
+        ws.onclose = () => setWsConnected(false);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsubConvs();
+      unsubMems();
+      unsubTasks();
+      unsubAutos();
+      unsubRuns();
+      unsubSequences();
+      unsubDocs();
+      wsRef.current?.close();
+      wsRef.current = null;
+    };
+  }, [
+    user,
+    pushNotification,
+    setActiveConversationId,
+    setCustomWakePhrases,
+    setEmergencyStop,
+    setWsConnected,
+  ]);
+
+  // Subscribe to messages of active conversation
+  useEffect(() => {
+    if (!user || !activeConversationId) {
+      setMessages([]);
+      return;
+    }
+    return subscribeMessages(activeConversationId, setMessages);
+  }, [user, activeConversationId]);
+
+  // Global Double-Clap + "Wake up JARVIS" Voice Wake Listener
+  useEffect(() => {
+    if (!user || !wakeEnabled || emergencyStop) {
+      wakeDetectorRef.current?.stop();
+      wakeDetectorRef.current = null;
+      return;
+    }
+
+    const detector = new DoubleClapWakeDetector({
+      customPhrases: useJarvisStore.getState().customWakePhrases,
+      onStateChange: ({ stage, clapCount, statusText, transcript }) => {
+        setWakeState({
+          wakeStage: stage,
+          wakeClapCount: clapCount,
+          wakeStatusText: statusText,
+          ...(transcript !== undefined ? { wakeTranscript: transcript } : {}),
+        });
+        if (stage === 'awaiting_phrase' || stage === 'verifying') {
+          setCoreState('listening');
+        } else if (stage === 'armed' && useJarvisStore.getState().coreState === 'listening') {
+          setCoreState(useJarvisStore.getState().emergencyStop ? 'halted' : 'idle');
+        }
+      },
+      onWoken: (transcript) => {
+        setActiveScreen('voice');
+        setCoreState('speaking');
+        pushNotification({
+          title: 'JARVIS Awakened',
+          message: `Double-clap + "${transcript || 'Wake up JARVIS'}" verified.`,
+          level: 'success',
+        });
+
+        const voiceName = profile?.preferredVoice || 'Kore';
+        const voicePitch = clampVoicePitch(profile?.voicePitch);
+        const voiceSpeed = clampVoiceSpeed(profile?.voiceSpeed);
+
+        void authedFetch<{ audioBase64: string }>('/api/voice/tts', {
+          method: 'POST',
+          body: JSON.stringify({
+            text: 'JARVIS online and at your service. How may I assist you?',
+            voiceName,
+            voicePitch,
+            voiceSpeed,
+          }),
+        })
+          .then((res) => {
+            wakeGreetingAudioRef.current?.stop();
+            const controller = createVoiceAudioController(res.audioBase64, voiceSpeed, {
+              onEnded: () => {
+                wakeGreetingAudioRef.current = null;
+                setCoreState(useJarvisStore.getState().emergencyStop ? 'halted' : 'idle');
+              },
+              onError: () => {
+                wakeGreetingAudioRef.current = null;
+                setCoreState(useJarvisStore.getState().emergencyStop ? 'halted' : 'idle');
+              },
+            });
+            wakeGreetingAudioRef.current = controller;
+            return controller.play();
+          })
+          .catch(() => {
+            setCoreState(useJarvisStore.getState().emergencyStop ? 'halted' : 'idle');
+          });
+      },
+      onError: (msg) => {
+        setWakeEnabled(false);
+        pushNotification({
+          title: 'Wake listener unavailable',
+          message: msg,
+          level: 'warning',
+        });
+      },
+    });
+
+    wakeDetectorRef.current = detector;
+    void detector.start();
+
+    return () => {
+      detector.stop();
+      if (wakeDetectorRef.current === detector) {
+        wakeDetectorRef.current = null;
+      }
+      wakeGreetingAudioRef.current?.stop();
+      wakeGreetingAudioRef.current = null;
+    };
+  }, [
+    user,
+    wakeEnabled,
+    emergencyStop,
+    profile?.preferredVoice,
+    profile?.voicePitch,
+    profile?.voiceSpeed,
+    pushNotification,
+    setActiveScreen,
+    setCoreState,
+    setWakeEnabled,
+    setWakeState,
+  ]);
+
+  useEffect(() => {
+    wakeDetectorRef.current?.setCustomPhrases(customWakePhrases);
+  }, [customWakePhrases]);
+
+  useEffect(() => {
+    const handleHudClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      const interactive = target.closest(
+        'button, [role="button"], [role="tab"], input[type="checkbox"]',
+      ) as HTMLElement | null;
+      if (!interactive) return;
+      if (interactive.dataset.noHudSound === 'true') return;
+      if (interactive.getAttribute('aria-disabled') === 'true') return;
+      if (
+        (interactive instanceof HTMLButtonElement || interactive instanceof HTMLInputElement) &&
+        interactive.disabled
+      ) {
+        return;
+      }
+      playAutoHudClick();
+    };
+
+    document.addEventListener('click', handleHudClick);
+    return () => {
+      document.removeEventListener('click', handleHudClick);
+    };
+  }, []);
+
+  const handleSignIn = async (includeWorkspaceScopes = true) => {
+    setAuthBusy(true);
+    setAuthError('');
+    try {
+      const res = await signInWithGoogle(includeWorkspaceScopes);
+      setUser(res.user);
+      setWorkspaceAuthorized(Boolean(res.workspaceToken));
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleResetGoogleSignIn = async (reauthenticate = true) => {
+    setAuthBusy(true);
+    setAuthError('');
+    playStarkCue('activate');
+    try {
+      setWakeEnabled(false);
+      setActiveConversationId(null);
+      setPendingAction(null);
+      const res = await resetGoogleSignIn({
+        reauthenticate,
+        includeWorkspaceScopes: true,
+      });
+      setUser(res.user);
+      setWorkspaceAuthorized(Boolean(res.workspaceToken));
+      if (!reauthenticate) {
+        pushNotification({
+          title: 'Google sign-in reset',
+          message: 'Session cleared. Select a Google account to sign back in.',
+          level: 'info',
+        });
+      } else if (res.user) {
+        pushNotification({
+          title: 'Google sign-in refreshed',
+          message: `Signed in as ${res.user.email || res.user.displayName || 'Google Operator'}.`,
+          level: 'success',
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to reset Google sign-in.';
+      setAuthError(msg);
+      pushNotification({
+        title: 'Google sign-in reset failed',
+        message: msg,
+        level: 'error',
+      });
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    playStarkCue('nav');
+    setWakeEnabled(false);
+    setActiveConversationId(null);
+    setPendingAction(null);
+    setWorkspaceAuthorized(false);
+    await logout();
+  };
+
+  const handleConnectWorkspace = async () => {
+    try {
+      await authorizeWorkspaceScopes(true);
+      setWorkspaceAuthorized(true);
+      pushNotification({
+        title: 'Google Workspace connected',
+        message: 'Gmail, Calendar, Drive, Docs, and Sheets access is active for this session.',
+        level: 'success',
+      });
+    } catch (err) {
+      pushNotification({
+        title: 'Workspace authorization failed',
+        message: err instanceof Error ? err.message : 'Unable to obtain Google Workspace token.',
+        level: 'error',
+      });
+    }
+  };
+
+  const handleToggleEmergencyStop = async () => {
+    const nextHalted = !emergencyStop;
+    playStarkCue(nextHalted ? 'alert' : 'confirm');
+    try {
+      await authedFetch('/api/system/emergency-stop', {
+        method: 'POST',
+        body: JSON.stringify({ halted: nextHalted }),
+      });
+      setEmergencyStop(nextHalted);
+      if (user) {
+        await updateUserPreferences(user.uid, { emergencyStop: nextHalted });
+        await createAuditLog({
+          action: nextHalted ? 'EMERGENCY_STOP_ACTIVATED' : 'EMERGENCY_STOP_RESUMED',
+          resource: 'system/orchestrator',
+          riskLevel: 'high',
+          approved: true,
+          details: nextHalted
+            ? 'User triggered global emergency halt across active agents.'
+            : 'User resumed JARVIS operations.',
+        });
+      }
+    } catch (err) {
+      pushNotification({
+        title: 'Emergency stop update failed',
+        message: err instanceof Error ? err.message : 'Could not update halt state',
+        level: 'error',
+      });
+    }
+  };
+
+  const handleCreateConversation = useCallback(async () => {
+    const id = await createConversation(`Session ${new Date().toLocaleTimeString()}`, 'auto');
+    setActiveConversationId(id);
+    return id;
+  }, [setActiveConversationId]);
+
+  const gatherWorkspaceSnapshot = async (queryText: string) => {
+    if (!getWorkspaceAccessToken()) return undefined;
+    const lower = queryText.toLowerCase();
+    const snapshot: {
+      gmailSummary?: string;
+      calendarSummary?: string;
+      driveSummary?: string;
+    } = {};
+
+    try {
+      if (/\b(email|gmail|inbox|mail|message|reply)\b/.test(lower)) {
+        const res = await authedFetch<{
+          messages: Array<{ subject: string; from: string; date: string; snippet: string }>;
+        }>('/api/workspace/gmail/messages');
+        snapshot.gmailSummary = res.messages
+          .slice(0, 6)
+          .map((m) => `- From: ${m.from} | Subject: ${m.subject} | Snippet: ${m.snippet}`)
+          .join('\n');
+      }
+      if (/\b(calendar|meeting|schedule|today|agenda|event)\b/.test(lower)) {
+        const res = await authedFetch<{
+          events: Array<{ summary?: string; start?: { dateTime?: string; date?: string } }>;
+        }>('/api/workspace/calendar/events');
+        snapshot.calendarSummary = res.events
+          .slice(0, 8)
+          .map(
+            (e) =>
+              `- ${e.summary || 'Untitled'} at ${e.start?.dateTime || e.start?.date || 'Unknown'}`,
+          )
+          .join('\n');
+      }
+      if (/\b(drive|file|doc|sheet|folder)\b/.test(lower)) {
+        const res = await authedFetch<{
+          files: Array<{ name: string; mimeType: string }>;
+        }>('/api/workspace/drive/files');
+        snapshot.driveSummary = res.files
+          .slice(0, 8)
+          .map((f) => `- ${f.name} (${f.mimeType})`)
+          .join('\n');
+      }
+    } catch {
+      // Non-blocking: let intelligence engine inform user if token expired
+    }
+
+    return Object.keys(snapshot).length > 0 ? snapshot : undefined;
+  };
+
+  const handleSendMessage = useCallback(
+    async (
+      text: string,
+      attachments: ChatAttachment[],
+      preferredAgentId: AgentId | 'auto',
+    ): Promise<{
+      sources: GroundingSource[];
+      pendingAction: PendingConfirmationAction | null;
+    }> => {
+      let convId = useJarvisStore.getState().activeConversationId;
+      if (!convId) {
+        convId = await createConversation(text.slice(0, 80) || 'JARVIS Session', preferredAgentId);
+        setActiveConversationId(convId);
+      }
+
+      const displayPrompt =
+        text || `Uploaded ${attachments.map((a) => a.name).join(', ')}`;
+
+      await addConversationMessage(convId, {
+        role: 'user',
+        content: displayPrompt,
+        agentId: 'user',
+        epistemicLabel: 'verified',
+      });
+
+      setCoreState('thinking');
+
+      try {
+        // Retrieve top semantic memories only when embeddings exist to avoid unnecessary API calls
+        let relevantMemories = memories.slice(0, 6);
+        const hasEmbeddings = memories.some(
+          (m) => Array.isArray(m.embedding) && m.embedding.length > 0,
+        );
+        if (hasEmbeddings && text) {
+          try {
+            const sem = await authedFetch<{ results: MemoryRecord[] }>('/api/memory/search', {
+              method: 'POST',
+              body: JSON.stringify({
+                query: text,
+                memories: memories.map((m) => ({
+                  id: m.id,
+                  layer: m.layer,
+                  title: m.title,
+                  content: m.content,
+                  sourceType: m.sourceType,
+                  embedding: m.embedding,
+                })),
+              }),
+            });
+            relevantMemories = sem.results.slice(0, 6);
+          } catch {
+            // fallback to recent memories
+          }
+        }
+
+        const workspaceContext = await gatherWorkspaceSnapshot(displayPrompt);
+
+        const result = await authedFetch<{
+          reply: string;
+          agentId: AgentId;
+          agentName: string;
+          intent: string;
+          epistemicLabel: 'verified' | 'retrieved' | 'inferred' | 'mixed';
+          sources: GroundingSource[];
+          pendingAction: PendingConfirmationAction | null;
+          memoryCandidate: {
+            shouldSave: boolean;
+            layer: 'short_term' | 'long_term' | 'knowledge';
+            title: string;
+            content: string;
+            tags: string[];
+          } | null;
+          durationMs: number;
+        }>('/api/chat', {
+          method: 'POST',
+          body: JSON.stringify({
+            message: displayPrompt,
+            preferredAgentId,
+            history: messages.slice(-8).map((m) => ({
+              role: m.role,
+              content: m.content,
+            })),
+            memories: relevantMemories.map((m) => ({
+              id: m.id,
+              layer: m.layer,
+              title: m.title,
+              content: m.content,
+              sourceType: m.sourceType,
+            })),
+            workspaceContext,
+            attachments,
+          }),
+        });
+
+        await addConversationMessage(convId, {
+          role: 'assistant',
+          content: result.reply,
+          agentId: result.agentId,
+          epistemicLabel: result.epistemicLabel,
+        });
+
+        await updateConversationMeta(convId, {
+          activeAgentId: result.agentId,
+          lastMessagePreview: result.reply.slice(0, 200),
+          title:
+            messages.length === 0 ? displayPrompt.slice(0, 80) : undefined,
+        });
+
+        await logAgentRun({
+          agentId: result.agentId,
+          agentName: result.agentName,
+          intent: result.intent,
+          status: result.pendingAction ? 'awaiting_confirmation' : 'completed',
+          inputSummary: displayPrompt,
+          outputSummary: result.reply,
+          durationMs: result.durationMs,
+        });
+
+        if (result.memoryCandidate?.shouldSave) {
+          try {
+            const emb = await authedFetch<{ embedding: number[] }>('/api/memory/embed', {
+              method: 'POST',
+              body: JSON.stringify({ text: result.memoryCandidate.content }),
+            });
+            await createMemoryRecord({
+              layer: result.memoryCandidate.layer,
+              title: result.memoryCandidate.title,
+              content: result.memoryCandidate.content,
+              sourceType: 'verified',
+              tags: result.memoryCandidate.tags,
+              embedding: emb.embedding,
+            });
+          } catch {
+            // non-fatal memory persistence
+          }
+        }
+
+        if (result.pendingAction) {
+          setCoreState('alert');
+          setPendingAction(result.pendingAction);
+        } else {
+          setCoreState(emergencyStop ? 'halted' : 'idle');
+        }
+
+        return {
+          sources: result.sources,
+          pendingAction: result.pendingAction,
+        };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to process request';
+        setCoreState(emergencyStop ? 'halted' : 'idle');
+        pushNotification({
+          title: 'Intelligence engine error',
+          message: msg,
+          level: 'error',
+        });
+        try {
+          await addConversationMessage(convId, {
+            role: 'assistant',
+            content: `Unable to complete that turn: ${msg}`,
+            agentId: 'orchestrator',
+            epistemicLabel: 'verified',
+          });
+        } catch {
+          // non-fatal message logging
+        }
+        return { sources: [], pendingAction: null };
+      }
+    },
+    [
+      emergencyStop,
+      memories,
+      messages,
+      pushNotification,
+      setActiveConversationId,
+      setCoreState,
+      setPendingAction,
+    ],
+  );
+
+  const handleQuickDashboardCommand = async (prompt: string) => {
+    setActiveScreen('chat');
+    await handleSendMessage(prompt, [], 'auto');
+  };
+
+  const handleQuickVoiceTurn = async (transcript: string) => {
+    let convId = useJarvisStore.getState().activeConversationId;
+    if (!convId) {
+      convId = await createConversation('Voice Session', 'auto');
+      setActiveConversationId(convId);
+    }
+
+    await addConversationMessage(convId, {
+      role: 'user',
+      content: transcript,
+      agentId: 'user',
+      epistemicLabel: 'verified',
+    });
+
+    const workspaceContext = await gatherWorkspaceSnapshot(transcript);
+    const result = await authedFetch<{
+      reply: string;
+      agentId: AgentId;
+      agentName: string;
+      intent: string;
+      epistemicLabel: 'verified' | 'retrieved' | 'inferred' | 'mixed';
+      pendingAction: PendingConfirmationAction | null;
+      durationMs: number;
+    }>('/api/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        message: transcript,
+        preferredAgentId: 'auto',
+        history: messages.slice(-6).map((m) => ({ role: m.role, content: m.content })),
+        memories: memories.slice(0, 6).map((m) => ({
+          id: m.id,
+          layer: m.layer,
+          title: m.title,
+          content: m.content,
+          sourceType: m.sourceType,
+        })),
+        workspaceContext,
+      }),
+    });
+
+    await addConversationMessage(convId, {
+      role: 'assistant',
+      content: result.reply,
+      agentId: result.agentId,
+      epistemicLabel: result.epistemicLabel,
+    });
+
+    await logAgentRun({
+      agentId: result.agentId,
+      agentName: result.agentName,
+      intent: result.intent,
+      status: result.pendingAction ? 'awaiting_confirmation' : 'completed',
+      inputSummary: transcript,
+      outputSummary: result.reply,
+      durationMs: result.durationMs,
+    });
+
+    if (result.pendingAction) {
+      setPendingAction(result.pendingAction);
+    }
+
+    return { reply: result.reply, agentName: result.agentName };
+  };
+
+  const handleConfirmAction = async (action: PendingConfirmationAction) => {
+    setConfirmBusy(true);
+    try {
+      if (action.actionType === 'send_email') {
+        await authedFetch('/api/workspace/gmail/send', {
+          method: 'POST',
+          body: JSON.stringify({
+            ...action.payload,
+            confirmed: true,
+          }),
+        });
+        pushNotification({
+          title: 'Email dispatched',
+          message: `Sent to ${String(action.payload.to)}`,
+          level: 'success',
+        });
+      } else if (action.actionType === 'create_calendar_event') {
+        await authedFetch('/api/workspace/calendar/events', {
+          method: 'POST',
+          body: JSON.stringify({
+            ...action.payload,
+            confirmed: true,
+          }),
+        });
+        pushNotification({
+          title: 'Calendar event created',
+          message: String(action.payload.summary),
+          level: 'success',
+        });
+      } else if (action.actionType === 'create_task') {
+        await createTaskRecord({
+          title: String(action.payload.title || 'Task'),
+          description: String(action.payload.description || ''),
+          priority: (action.payload.priority as TaskRecord['priority']) || 'medium',
+          dueAt: String(action.payload.dueAt || ''),
+          agentId: 'personal_assistant',
+        });
+        pushNotification({
+          title: 'Task added',
+          message: String(action.payload.title),
+          level: 'success',
+        });
+      } else if (action.actionType === 'run_sandbox_script') {
+        const res = await authedFetch<{
+          success: boolean;
+          result: string;
+          error?: string;
+          durationMs: number;
+        }>('/api/sandbox/execute', {
+          method: 'POST',
+          body: JSON.stringify({
+            code: action.payload.code,
+            inputData: action.payload.inputData,
+            confirmed: true,
+          }),
+        });
+        pushNotification({
+          title: res.success ? 'Sandbox execution succeeded' : 'Sandbox execution failed',
+          message: res.success ? res.result : res.error || 'Error',
+          level: res.success ? 'success' : 'error',
+        });
+      } else if (action.actionType === 'save_knowledge_doc') {
+        await createKnowledgeDoc({
+          title: String(action.payload.title || 'JARVIS Document'),
+          docType: 'research_report',
+          content: String(action.payload.content || ''),
+          summary: String(action.payload.content || '').slice(0, 300),
+          mimeType: 'text/markdown',
+        });
+        pushNotification({
+          title: 'Document saved',
+          message: 'Persisted to Knowledge Base.',
+          level: 'success',
+        });
+      }
+
+      await createAuditLog({
+        action: action.actionType.toUpperCase(),
+        resource: action.title,
+        riskLevel: action.riskLevel,
+        approved: true,
+        details: JSON.stringify(action.payload).slice(0, 1800),
+      });
+
+      playStarkCue('confirm');
+      setPendingAction(null);
+      setCoreState(emergencyStop ? 'halted' : 'idle');
+    } catch (err) {
+      pushNotification({
+        title: 'Action execution failed',
+        message: err instanceof Error ? err.message : 'Unable to execute confirmed action',
+        level: 'error',
+      });
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  const handleCancelAction = async (action: PendingConfirmationAction) => {
+    playStarkCue('nav');
+    setPendingAction(null);
+    setCoreState(emergencyStop ? 'halted' : 'idle');
+    if (user) {
+      await createAuditLog({
+        action: `${action.actionType.toUpperCase()}_CANCELLED`,
+        resource: action.title,
+        riskLevel: action.riskLevel,
+        approved: false,
+        details: 'User declined action execution in confirmation dialog.',
+      }).catch(() => undefined);
+    }
+  };
+
+  if (!authReady) {
+    return (
+      <div
+        data-hud-mode={hudViewMode}
+        data-hud-neon={hudNeonPulse ? 'high' : 'standard'}
+        className="relative min-h-screen jarvis-hud-backdrop text-slate-200 flex items-center justify-center"
+      >
+        <StarkHudOverlay />
+        <div className="relative z-10 text-sm font-mono text-cyan-300">
+          Initializing J.A.R.V.I.S. Matrix...
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div
+        data-hud-mode={hudViewMode}
+        data-hud-neon={hudNeonPulse ? 'high' : 'standard'}
+        className="relative min-h-screen jarvis-hud-backdrop text-slate-100 flex items-center justify-center p-6"
+      >
+        <StarkHudOverlay />
+        <HudModeToolbar className="fixed top-2 right-0" />
+        <div className="relative z-10 max-w-4xl w-full grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+          <div className="lg:col-span-6">
+            <JarvisCore3D state="idle" />
+          </div>
+
+          <div className="lg:col-span-6 hud-panel rounded-xl p-7 space-y-6">
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-amber-300/90">
+                Autonomous Personal Intelligence Operating System
+              </div>
+              <h1 className="font-display text-3xl font-bold text-slate-100">JARVIS AI</h1>
+              <p className="text-sm text-slate-400 leading-relaxed">
+                Sign in with your Google account to activate persistent three-layer memory,
+                10 specialized agents, real-time voice synthesis, and authorized Google Workspace
+                integrations.
+              </p>
+            </div>
+
+            {authError && (
+              <div className="rounded-lg border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300">
+                {authError}
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={() => void handleSignIn(true)}
+                className="w-full inline-flex items-center justify-center gap-3 px-5 py-3 bg-white text-slate-900 font-medium text-sm rounded-lg hover:bg-slate-100 disabled:opacity-60 transition-colors"
+              >
+                <svg className="w-5 h-5" viewBox="0 0 48 48" aria-hidden="true">
+                  <path
+                    fill="#EA4335"
+                    d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                  />
+                  <path
+                    fill="#4285F4"
+                    d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                  />
+                </svg>
+                <span>{authBusy ? 'Authenticating...' : 'Sign in with Google'}</span>
+              </button>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={() => void handleResetGoogleSignIn(true)}
+                  className="text-cyan-300 hover:text-cyan-200 underline-offset-4 hover:underline disabled:opacity-50"
+                >
+                  Reset Google Sign-In & Choose Account
+                </button>
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={() => void handleSignIn(false)}
+                  className="text-slate-400 hover:text-slate-200 disabled:opacity-50"
+                >
+                  Basic Sign-In (Skip Workspace)
+                </button>
+              </div>
+            </div>
+
+            <div className="text-xs text-slate-500">
+              Permissions for Gmail, Calendar, Drive, Docs, and Sheets are requested with your
+              consent and kept strictly in memory.
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const preferredVoice = profile?.preferredVoice || 'Kore';
+  const voicePitch = clampVoicePitch(profile?.voicePitch);
+  const voiceSpeed = clampVoiceSpeed(profile?.voiceSpeed);
+
+  const openTasksCount = tasks.filter(
+    (t) => t.status === 'todo' || t.status === 'in_progress',
+  ).length;
+
+  return (
+    <div
+      data-hud-mode={hudViewMode}
+      data-hud-neon={hudNeonPulse ? 'high' : 'standard'}
+      className="relative min-h-screen jarvis-hud-backdrop text-slate-100 flex"
+    >
+      <StarkHudOverlay />
+      <Sidebar
+        openTasksCount={openTasksCount}
+        conversationsCount={conversations.length}
+        knowledgeCount={knowledgeDocs.length}
+        memoriesCount={memories.length}
+      />
+
+      <div className="relative z-10 flex-1 flex flex-col min-w-0">
+        <TopBar
+          user={user}
+          onToggleEmergencyStop={handleToggleEmergencyStop}
+          onSignOut={() => void handleSignOut()}
+          onQuickCommand={handleQuickDashboardCommand}
+        />
+
+        {/* Mobile / Tablet Navigation Strip */}
+        <div className="lg:hidden flex items-center gap-1.5 overflow-x-auto px-4 py-2 border-b border-cyan-500/15 bg-[#030812]">
+          {MOBILE_SCREENS.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              onClick={() => {
+                playStarkCue('nav');
+                setActiveScreen(s.id);
+              }}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
+                activeScreen === s.id
+                  ? 'bg-cyan-500/20 text-cyan-300'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Floating Top HUD Mode Switcher */}
+        <HudModeToolbar />
+
+        <main className="flex-1 px-4 pb-5 md:px-5 md:pb-6 pt-2.5 max-w-[1600px] w-full mx-auto">
+          <div key={activeScreen} className="hud-screen-enter">
+          {activeScreen === 'dashboard' && (
+            <DashboardView
+              userName={profile?.displayName || user.displayName || 'Operator'}
+              tasks={tasks}
+              memories={memories}
+              agentRuns={agentRuns}
+              agentSequences={agentSequences}
+              onQuickCommand={handleQuickDashboardCommand}
+              onToggleTask={(t) =>
+                updateTaskRecord(t.id, {
+                  status: t.status === 'completed' ? 'todo' : 'completed',
+                })
+              }
+              onConnectWorkspace={handleConnectWorkspace}
+            />
+          )}
+
+          {activeScreen === 'chat' && (
+            <ChatView
+              conversations={conversations}
+              messages={messages}
+              onCreateConversation={handleCreateConversation}
+              onSendMessage={handleSendMessage}
+              preferredVoice={preferredVoice}
+              voicePitch={voicePitch}
+              voiceSpeed={voiceSpeed}
+            />
+          )}
+
+          {activeScreen === 'voice' && (
+            <VoiceView
+              preferredVoice={preferredVoice}
+              voicePitch={voicePitch}
+              voiceSpeed={voiceSpeed}
+              onQuickVoiceTurn={handleQuickVoiceTurn}
+            />
+          )}
+
+          {activeScreen === 'agents' && (
+            <AgentsView agentRuns={agentRuns} memories={memories} />
+          )}
+
+          {activeScreen === 'automation' && (
+            <AutomationView automations={automations} />
+          )}
+
+          {activeScreen === 'research' && <ResearchView />}
+
+          {activeScreen === 'knowledge' && <KnowledgeView docs={knowledgeDocs} />}
+
+          {activeScreen === 'integrations' && (
+            <IntegrationsView
+              onConnectWorkspace={handleConnectWorkspace}
+              onResetGoogleSignIn={() => handleResetGoogleSignIn(true)}
+            />
+          )}
+
+          {activeScreen === 'tasks' && <TasksView tasks={tasks} />}
+
+          {activeScreen === 'memory' && <MemoryView memories={memories} />}
+
+          {activeScreen === 'settings' && (
+            <SettingsView
+              uid={user.uid}
+              userEmail={user.email || ''}
+              profile={profile}
+              onProfileUpdated={setProfile}
+              onResetGoogleSignIn={() => handleResetGoogleSignIn(true)}
+              onSignOut={handleSignOut}
+            />
+          )}
+          </div>
+        </main>
+      </div>
+
+      <ConfirmationModal
+        action={pendingAction}
+        busy={confirmBusy}
+        onConfirm={handleConfirmAction}
+        onCancel={handleCancelAction}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <JarvisShell />
+    </ErrorBoundary>
+  );
+}

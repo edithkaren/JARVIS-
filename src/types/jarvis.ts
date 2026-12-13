@@ -1,0 +1,256 @@
+export type NavScreen =
+  | 'dashboard'
+  | 'chat'
+  | 'voice'
+  | 'agents'
+  | 'automation'
+  | 'research'
+  | 'knowledge'
+  | 'integrations'
+  | 'tasks'
+  | 'memory'
+  | 'settings';
+
+export type HudViewMode = 'holographic' | 'wireframe';
+
+export type StarkAudioPreset =
+  | 'stark_harmonic'
+  | 'mechanical_tactile'
+  | 'quantum_chime'
+  | 'subdued_stealth';
+
+export interface HudAudioProfile {
+  preset: StarkAudioPreset;
+  volume: number;
+  pitchShift: number;
+  mechanicalLayer: boolean;
+}
+
+export type WakeStage =
+  | 'off'
+  | 'armed'
+  | 'clap_1'
+  | 'awaiting_phrase'
+  | 'verifying'
+  | 'woken'
+  | 'error';
+
+export type CoreVisualState =
+  | 'idle'
+  | 'listening'
+  | 'thinking'
+  | 'speaking'
+  | 'alert'
+  | 'halted';
+
+export type AgentId =
+  | 'personal_assistant'
+  | 'research'
+  | 'coding'
+  | 'design'
+  | 'email'
+  | 'business'
+  | 'marketing'
+  | 'automation'
+  | 'data_analyst'
+  | 'computer_control';
+
+export interface AgentDefinition {
+  id: AgentId;
+  name: string;
+  domain: string;
+  description: string;
+  capabilities: string[];
+  permissions: string[];
+  securityBoundary: string;
+  requiresConfirmationFor: string[];
+  defaultModel: string;
+}
+
+export type EpistemicLabel = 'verified' | 'retrieved' | 'inferred' | 'mixed';
+
+export interface GroundingSource {
+  title: string;
+  uri: string;
+}
+
+export interface PendingConfirmationAction {
+  id: string;
+  actionType:
+    | 'send_email'
+    | 'create_calendar_event'
+    | 'create_task'
+    | 'run_sandbox_script'
+    | 'save_knowledge_doc';
+  title: string;
+  description: string;
+  riskLevel: 'low' | 'medium' | 'high';
+  payload: Record<string, unknown>;
+}
+
+export interface ChatAttachment {
+  name: string;
+  mimeType: string;
+  base64Data: string;
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  ownerId: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  agentId: AgentId | 'orchestrator';
+  epistemicLabel: EpistemicLabel;
+  createdAt: unknown;
+  sources?: GroundingSource[];
+  pendingAction?: PendingConfirmationAction | null;
+}
+
+export interface ConversationRecord {
+  id: string;
+  ownerId: string;
+  title: string;
+  activeAgentId: string;
+  lastMessagePreview: string;
+  createdAt: unknown;
+  updatedAt: unknown;
+}
+
+export type MemoryLayer = 'short_term' | 'long_term' | 'knowledge';
+
+export interface MemoryRecord {
+  id: string;
+  ownerId: string;
+  layer: MemoryLayer;
+  title: string;
+  content: string;
+  sourceType: 'verified' | 'retrieved' | 'inferred';
+  tags: string[];
+  embedding: number[];
+  createdAt: unknown;
+  updatedAt: unknown;
+  similarity?: number;
+}
+
+export interface TaskRecord {
+  id: string;
+  ownerId: string;
+  title: string;
+  description: string;
+  status: 'todo' | 'in_progress' | 'completed' | 'cancelled';
+  priority: 'low' | 'medium' | 'high' | 'critical';
+  dueAt: string;
+  agentId: string;
+  createdAt: unknown;
+  updatedAt: unknown;
+}
+
+export interface AutomationRecord {
+  id: string;
+  ownerId: string;
+  name: string;
+  triggerType: 'schedule' | 'webhook' | 'manual';
+  scheduleExpr: string;
+  targetAgent: string;
+  actionPrompt: string;
+  enabled: boolean;
+  lastOutput: string;
+  status: 'idle' | 'running' | 'succeeded' | 'failed';
+  createdAt: unknown;
+  updatedAt: unknown;
+}
+
+export interface AgentRunRecord {
+  id: string;
+  ownerId: string;
+  agentId: string;
+  agentName: string;
+  intent: string;
+  status: 'running' | 'awaiting_confirmation' | 'completed' | 'failed' | 'halted';
+  inputSummary: string;
+  outputSummary: string;
+  durationMs: number;
+  createdAt: unknown;
+  updatedAt: unknown;
+}
+
+export interface AgentSequenceStep {
+  agentId: AgentId;
+  prompt: string;
+}
+
+export interface AgentSequenceRecord {
+  id: string;
+  ownerId: string;
+  name: string;
+  description: string;
+  steps: AgentSequenceStep[];
+  lastRunStatus: 'idle' | 'running' | 'completed' | 'failed';
+  lastRunSummary: string;
+  runCount: number;
+  createdAt: unknown;
+  updatedAt: unknown;
+}
+
+export interface KnowledgeDocRecord {
+  id: string;
+  ownerId: string;
+  title: string;
+  docType: 'document' | 'research_report' | 'dataset' | 'note';
+  content: string;
+  summary: string;
+  mimeType: string;
+  createdAt: unknown;
+  updatedAt: unknown;
+}
+
+export interface AuditLogRecord {
+  id: string;
+  ownerId: string;
+  action: string;
+  resource: string;
+  riskLevel: 'low' | 'medium' | 'high';
+  approved: boolean;
+  details: string;
+  createdAt: unknown;
+}
+
+export interface UserProfileRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  voiceEnabled: boolean;
+  preferredVoice: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+  voicePitch?: number;
+  voiceSpeed?: number;
+  wakePhrases?: string[];
+  emergencyStop: boolean;
+  createdAt: unknown;
+  updatedAt: unknown;
+}
+
+export interface SystemNotification {
+  id: string;
+  title: string;
+  message: string;
+  level: 'info' | 'warning' | 'error' | 'success';
+  timestamp: number;
+}
+
+export interface TelemetrySample {
+  timestamp: number;
+  cpuPercent: number;
+  neuralPercent: number;
+  memoryPercent: number;
+  heapUsedMb: number;
+  heapTotalMb?: number;
+  rssMb?: number;
+  externalMb?: number;
+  totalMemMb?: number;
+  usedMemMb?: number;
+  activeExecutions: number;
+  wsConnections: number;
+  loadAvg1m: number;
+  uptimeSec: number;
+  halted: boolean;
+}

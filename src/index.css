@@ -1,0 +1,573 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Outfit', system-ui, sans-serif;
+    --font-sans: 'DM Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #02060D;
+    color: #f1f5f9;
+    letter-spacing: 0.01em;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  code, pre, .font-mono, .tabular-nums {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Holographic optical grid backdrop */
+.jarvis-hud-backdrop {
+  background-color: #02060D;
+  background-image:
+    radial-gradient(circle at 26% 18%, rgba(14, 165, 233, 0.11) 0%, transparent 45%),
+    radial-gradient(circle at 82% 82%, rgba(245, 158, 11, 0.06) 0%, transparent 44%),
+    linear-gradient(rgba(56, 189, 248, 0.032) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.032) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 48px 48px, 48px 48px;
+  transition: background-color 480ms ease;
+}
+
+/* Subtle optical CRT / visor scanline overlay */
+.jarvis-scanlines {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgba(34, 211, 238, 0.04) 0px,
+    rgba(34, 211, 238, 0.04) 1px,
+    transparent 1px,
+    transparent 4px
+  );
+  opacity: 0.45;
+  transition: opacity 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes retinalSweep {
+  0% {
+    transform: translateY(-76px);
+  }
+  50% {
+    transform: translateY(76px);
+  }
+  100% {
+    transform: translateY(-76px);
+  }
+}
+
+.retinal-laser-sweep {
+  animation: retinalSweep 1.35s ease-in-out infinite;
+}
+
+@keyframes hudModeScanDown {
+  0% {
+    transform: translateY(-16vh);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(112vh);
+    opacity: 0;
+  }
+}
+
+@keyframes hudModeScanUp {
+  0% {
+    transform: translateY(112vh);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(-16vh);
+    opacity: 0;
+  }
+}
+
+@keyframes hudGridCalibration {
+  0% {
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.hud-mode-scan-down {
+  animation: hudModeScanDown 720ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.hud-mode-scan-up {
+  animation: hudModeScanUp 720ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.hud-mode-flash {
+  animation: hudGridCalibration 680ms ease-out forwards;
+}
+
+@keyframes starkNeonGridPulse {
+  0%,
+  100% {
+    opacity: 0.48;
+  }
+  50% {
+    opacity: 0.96;
+  }
+}
+
+.stark-neon-grid-pulse {
+  background-image:
+    radial-gradient(circle at 0 0, rgba(103, 232, 249, 0.55) 0, rgba(34, 211, 238, 0.16) 2px, transparent 5px),
+    linear-gradient(rgba(34, 211, 238, 0.16) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34, 211, 238, 0.16) 1px, transparent 1px);
+  background-size: 96px 96px, 96px 96px, 96px 96px;
+  animation: starkNeonGridPulse 3.2s ease-in-out infinite;
+  will-change: opacity;
+}
+
+@keyframes starkToolbarSynthGlow {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 10px rgba(34, 211, 238, 0.65))
+      drop-shadow(0 0 22px rgba(251, 176, 36, 0.35));
+  }
+  50% {
+    filter: drop-shadow(0 0 18px rgba(103, 232, 249, 0.95))
+      drop-shadow(0 0 38px rgba(251, 176, 36, 0.7));
+  }
+}
+
+@keyframes starkToolbarAuraPulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.99);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.015);
+  }
+}
+
+@keyframes starkToolbarEdgeSweep {
+  0% {
+    transform: translateX(-110%);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.95;
+  }
+  80% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translateX(110%);
+    opacity: 0;
+  }
+}
+
+.stark-toolbar-synth-active {
+  border-color: rgba(103, 232, 249, 0.92) !important;
+  box-shadow:
+    0 0 24px rgba(34, 211, 238, 0.52),
+    0 0 42px rgba(251, 176, 36, 0.28),
+    inset 0 0 16px rgba(34, 211, 238, 0.25) !important;
+  animation: starkToolbarSynthGlow 1.1s ease-in-out infinite;
+  will-change: filter;
+}
+
+.stark-toolbar-synth-aura {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(34, 211, 238, 0.28) 0%,
+    rgba(251, 176, 36, 0.16) 55%,
+    transparent 85%
+  );
+  animation: starkToolbarAuraPulse 1.1s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
+.stark-toolbar-synth-sweep {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(34, 211, 238, 0.95) 38%,
+    rgba(251, 191, 36, 0.95) 62%,
+    transparent 100%
+  );
+  animation: starkToolbarEdgeSweep 1.25s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+}
+
+@keyframes hudPanelHoloEntry {
+  0% {
+    opacity: 0;
+    transform: translate3d(-10px, 14px, 0) scale(0.985);
+    clip-path: inset(0 0 18% 0);
+    filter: brightness(1.35) drop-shadow(0 0 12px rgba(34, 211, 238, 0.55));
+  }
+  24% {
+    opacity: 0.72;
+    transform: translate3d(3px, 4px, 0) scale(0.996);
+    clip-path: inset(4% 0 6% 0);
+    filter: brightness(1.22) drop-shadow(-2px 0 10px rgba(34, 211, 238, 0.6))
+      drop-shadow(2px 0 8px rgba(251, 191, 36, 0.45));
+  }
+  44% {
+    opacity: 0.88;
+    transform: translate3d(-2px, 1px, 0) scale(1);
+    clip-path: inset(0 0 0 0);
+    filter: brightness(1.1) drop-shadow(0 0 8px rgba(34, 211, 238, 0.35));
+  }
+  65% {
+    opacity: 0.96;
+    transform: translate3d(1px, 0, 0);
+    filter: brightness(1.04);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    clip-path: inset(0 0 0 0);
+    filter: none;
+  }
+}
+
+@keyframes hudScreenBeamSweep {
+  0% {
+    opacity: 0;
+    transform: translateY(-20px);
+  }
+  25% {
+    opacity: 0.75;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(320px);
+  }
+}
+
+.hud-screen-enter {
+  position: relative;
+}
+
+.hud-screen-enter::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  pointer-events: none;
+  z-index: 25;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(34, 211, 238, 0.85) 35%,
+    rgba(251, 191, 36, 0.7) 65%,
+    transparent 100%
+  );
+  box-shadow: 0 0 18px rgba(34, 211, 238, 0.65);
+  animation: hudScreenBeamSweep 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.hud-screen-enter .hud-panel {
+  animation: hudPanelHoloEntry 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.hud-screen-enter .hud-panel:nth-of-type(2) {
+  animation-delay: 35ms;
+}
+
+.hud-screen-enter .hud-panel:nth-of-type(3) {
+  animation-delay: 70ms;
+}
+
+.hud-screen-enter .hud-panel:nth-of-type(4) {
+  animation-delay: 105ms;
+}
+
+.hud-screen-enter .hud-panel:nth-of-type(n + 5) {
+  animation-delay: 140ms;
+}
+
+@keyframes hudCyanGoldBorderPulse {
+  0%,
+  100% {
+    border-color: rgba(34, 211, 238, 0.58);
+    box-shadow:
+      inset 0 1px 0 rgba(165, 243, 252, 0.16),
+      inset 0 0 22px -8px rgba(34, 211, 238, 0.22),
+      0 0 22px -6px rgba(34, 211, 238, 0.44),
+      0 12px 32px -18px rgba(8, 145, 178, 0.34);
+  }
+  50% {
+    border-color: rgba(251, 191, 36, 0.64);
+    box-shadow:
+      inset 0 1px 0 rgba(253, 230, 138, 0.22),
+      inset 0 0 24px -8px rgba(251, 191, 36, 0.2),
+      0 0 26px -5px rgba(251, 191, 36, 0.46),
+      0 0 14px -4px rgba(34, 211, 238, 0.26);
+  }
+}
+
+@keyframes hudCyanGoldReticlePulse {
+  0%,
+  100% {
+    border-color: rgba(103, 232, 249, 0.95);
+    filter: drop-shadow(0 0 5px rgba(34, 211, 238, 0.72));
+  }
+  50% {
+    border-color: rgba(252, 211, 77, 0.96);
+    filter: drop-shadow(0 0 6px rgba(251, 191, 36, 0.78));
+  }
+}
+
+@keyframes hudTileCyanGoldPulse {
+  0%,
+  100% {
+    border-color: rgba(34, 211, 238, 0.34);
+    box-shadow:
+      inset 0 1px 0 rgba(186, 230, 253, 0.08),
+      0 0 14px -6px rgba(34, 211, 238, 0.28);
+  }
+  50% {
+    border-color: rgba(251, 191, 36, 0.46);
+    box-shadow:
+      inset 0 1px 0 rgba(253, 230, 138, 0.14),
+      0 0 16px -6px rgba(251, 191, 36, 0.34);
+  }
+}
+
+.hud-dashboard-active .hud-panel {
+  animation: hudCyanGoldBorderPulse 3.6s ease-in-out infinite;
+}
+
+.hud-screen-enter .hud-dashboard-active .hud-panel {
+  animation:
+    hudPanelHoloEntry 420ms cubic-bezier(0.16, 1, 0.3, 1) both,
+    hudCyanGoldBorderPulse 3.6s ease-in-out 460ms infinite;
+}
+
+.hud-screen-enter .hud-dashboard-active .hud-panel:nth-of-type(2) {
+  animation-delay: 35ms, 680ms;
+}
+
+.hud-screen-enter .hud-dashboard-active .hud-panel:nth-of-type(3) {
+  animation-delay: 70ms, 920ms;
+}
+
+.hud-screen-enter .hud-dashboard-active .hud-panel:nth-of-type(4) {
+  animation-delay: 105ms, 1180ms;
+}
+
+.hud-screen-enter .hud-dashboard-active .hud-panel:nth-of-type(n + 5) {
+  animation-delay: 140ms, 1420ms;
+}
+
+.hud-dashboard-active .hud-panel::before,
+.hud-dashboard-active .hud-panel::after {
+  animation: hudCyanGoldReticlePulse 3.6s ease-in-out infinite;
+}
+
+.hud-dashboard-active .hud-tile-active {
+  animation: hudTileCyanGoldPulse 3.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .retinal-laser-sweep,
+  .hud-mode-scan-down,
+  .hud-mode-scan-up,
+  .hud-mode-flash,
+  .stark-neon-grid-pulse,
+  .stark-toolbar-synth-active,
+  .stark-toolbar-synth-aura,
+  .stark-toolbar-synth-sweep,
+  .hud-screen-enter::before,
+  .hud-screen-enter .hud-panel,
+  .hud-dashboard-active .hud-panel,
+  .hud-dashboard-active .hud-panel::before,
+  .hud-dashboard-active .hud-panel::after,
+  .hud-dashboard-active .hud-tile-active {
+    animation: none !important;
+  }
+}
+
+/* Precision HUD panel surface with calibrated neon cyan vector corner reticles */
+.hud-panel {
+  position: relative;
+  background:
+    linear-gradient(90deg, rgba(34, 211, 238, 0) 0%, rgba(34, 211, 238, 0.42) 50%, rgba(251, 191, 36, 0.16) 85%, rgba(34, 211, 238, 0) 100%) top / 100% 1px no-repeat,
+    linear-gradient(180deg, rgba(6, 15, 31, 0.94) 0%, rgba(3, 9, 20, 0.97) 100%);
+  border: 1px solid rgba(34, 211, 238, 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(186, 230, 253, 0.08),
+    inset 0 0 24px -12px rgba(34, 211, 238, 0.12),
+    0 12px 32px -18px rgba(8, 145, 178, 0.28);
+  transition: background 420ms ease, border-color 420ms ease, box-shadow 420ms ease;
+}
+
+.hud-panel::before,
+.hud-panel::after {
+  content: '';
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  pointer-events: none;
+  border-color: rgba(34, 211, 238, 0.78);
+}
+
+.hud-panel::before {
+  top: -1px;
+  left: -1px;
+  border-top: 1.5px solid;
+  border-left: 1.5px solid;
+  border-top-left-radius: 10px;
+}
+
+.hud-panel::after {
+  bottom: -1px;
+  right: -1px;
+  border-bottom: 1.5px solid;
+  border-right: 1.5px solid;
+  border-bottom-right-radius: 10px;
+}
+
+/* Sub-tile for Command Center Bento grids */
+.hud-tile {
+  background: linear-gradient(180deg, rgba(8, 19, 38, 0.78) 0%, rgba(4, 10, 22, 0.92) 100%);
+  border: 1px solid rgba(34, 211, 238, 0.16);
+  box-shadow: inset 0 1px 0 rgba(186, 230, 253, 0.05);
+  transition: border-color 180ms ease, background 180ms ease, box-shadow 180ms ease;
+}
+
+.hud-tile:hover {
+  border-color: rgba(34, 211, 238, 0.4);
+  background: linear-gradient(180deg, rgba(10, 24, 46, 0.88) 0%, rgba(5, 13, 27, 0.96) 100%);
+}
+
+/* Glowing bottom Talk-to-JARVIS launcher capsule */
+.jarvis-talk-dock {
+  background: radial-gradient(ellipse at center, rgba(14, 165, 233, 0.24) 0%, rgba(4, 13, 28, 0.96) 72%);
+  border: 1px solid rgba(34, 211, 238, 0.55);
+  box-shadow:
+    0 0 28px -6px rgba(34, 211, 238, 0.48),
+    inset 0 0 18px rgba(34, 211, 238, 0.18);
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.jarvis-talk-dock:hover {
+  border-color: rgba(103, 232, 249, 0.85);
+  box-shadow:
+    0 0 34px -4px rgba(34, 211, 238, 0.65),
+    inset 0 0 22px rgba(34, 211, 238, 0.28);
+}
+
+/* Wireframe Grid view mode overrides */
+[data-hud-mode='wireframe'].jarvis-hud-backdrop {
+  background-color: #02060D;
+  background-image:
+    linear-gradient(rgba(34, 211, 238, 0.11) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34, 211, 238, 0.11) 1px, transparent 1px),
+    linear-gradient(rgba(56, 189, 248, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.045) 1px, transparent 1px);
+  background-size: 96px 96px, 96px 96px, 24px 24px, 24px 24px;
+}
+
+[data-hud-mode='wireframe'] .jarvis-scanlines {
+  opacity: 0;
+}
+
+[data-hud-mode='wireframe'] .hud-panel {
+  background: rgba(2, 6, 13, 0.76);
+  border-color: rgba(34, 211, 238, 0.36);
+  box-shadow: inset 0 0 0 1px rgba(34, 211, 238, 0.06);
+}
+
+[data-hud-mode='wireframe'] .hud-panel::before,
+[data-hud-mode='wireframe'] .hud-panel::after {
+  border-color: rgba(103, 232, 249, 0.92);
+}
+
+[data-hud-mode='wireframe'] .hud-tile {
+  background: rgba(2, 6, 13, 0.62);
+  border-color: rgba(34, 211, 238, 0.28);
+}
+
+/* High-contrast Stark Neon Pulse backdrop & panel legibility mode */
+[data-hud-neon='high'].jarvis-hud-backdrop {
+  background-color: #010308;
+  background-image:
+    radial-gradient(circle at 24% 16%, rgba(34, 211, 238, 0.18) 0%, transparent 46%),
+    radial-gradient(circle at 82% 84%, rgba(251, 191, 36, 0.1) 0%, transparent 42%),
+    linear-gradient(rgba(34, 211, 238, 0.14) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34, 211, 238, 0.14) 1px, transparent 1px),
+    linear-gradient(rgba(56, 189, 248, 0.065) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.065) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 96px 96px, 96px 96px, 24px 24px, 24px 24px;
+}
+
+[data-hud-mode='wireframe'][data-hud-neon='high'].jarvis-hud-backdrop {
+  background-color: #010308;
+  background-image:
+    linear-gradient(rgba(103, 232, 249, 0.25) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(103, 232, 249, 0.25) 1px, transparent 1px),
+    linear-gradient(rgba(34, 211, 238, 0.1) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34, 211, 238, 0.1) 1px, transparent 1px);
+  background-size: 96px 96px, 96px 96px, 24px 24px, 24px 24px;
+}
+
+[data-hud-neon='high'] .hud-panel {
+  background:
+    linear-gradient(90deg, rgba(34, 211, 238, 0) 0%, rgba(103, 232, 249, 0.72) 50%, rgba(251, 191, 36, 0.38) 85%, rgba(34, 211, 238, 0) 100%) top / 100% 1.5px no-repeat,
+    linear-gradient(180deg, rgba(3, 10, 22, 0.97) 0%, rgba(1, 5, 12, 0.99) 100%);
+  border-color: rgba(34, 211, 238, 0.44);
+  box-shadow:
+    inset 0 1px 0 rgba(165, 243, 252, 0.16),
+    0 0 24px -10px rgba(34, 211, 238, 0.42);
+}
+
+[data-hud-neon='high'] .hud-panel::before,
+[data-hud-neon='high'] .hud-panel::after {
+  border-color: rgba(165, 243, 252, 0.98);
+  filter: drop-shadow(0 0 6px rgba(34, 211, 238, 0.65));
+}
+
+/* Custom subtle scrollbars for dark OS panels */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(56, 189, 248, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(34, 211, 238, 0.48);
+}

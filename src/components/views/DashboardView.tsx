@@ -1,0 +1,1119 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Activity,
+  ArrowRight,
+  Bot,
+  Brain,
+  Briefcase,
+  Calendar,
+  CheckCircle2,
+  ChevronRight,
+  Circle,
+  Code2,
+  Cpu,
+  Database,
+  Globe,
+  Mail,
+  Mic,
+  Play,
+  Plus,
+  Search,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Workflow,
+  Zap,
+} from 'lucide-react';
+import { authedFetch } from '../../lib/apiClient';
+import { playStarkCue } from '../../lib/starkSound';
+import { AGENT_CATALOG } from '../../server/agents';
+import { useJarvisStore } from '../../store/useJarvisStore';
+import type {
+  AgentId,
+  AgentRunRecord,
+  AgentSequenceRecord,
+  MemoryRecord,
+  TaskRecord,
+  TelemetrySample,
+} from '../../types/jarvis';
+import { AgentSequenceQuickLaunch } from '../AgentSequenceQuickLaunch';
+import { JarvisCore3D } from '../JarvisCore3D';
+import { ResourceHealthWidget } from '../ResourceHealthWidget';
+import { TelemetryGraphWidget } from '../TelemetryGraphWidget';
+
+interface DashboardViewProps {
+  userName: string;
+  tasks: TaskRecord[];
+  memories: MemoryRecord[];
+  agentRuns: AgentRunRecord[];
+  agentSequences: AgentSequenceRecord[];
+  onQuickCommand: (prompt: string) => Promise<void>;
+  onToggleTask: (task: TaskRecord) => Promise<void>;
+  onConnectWorkspace: () => Promise<void>;
+}
+
+const FEATURED_AGENTS: Array<{
+  id: AgentId;
+  shortName: string;
+  accent: 'emerald' | 'cyan' | 'violet' | 'amber' | 'sky';
+  icon: typeof Code2;
+}> = [
+  { id: 'coding', shortName: 'Coding Agent', accent: 'emerald', icon: Code2 },
+  { id: 'research', shortName: 'Research Agent', accent: 'cyan', icon: Search },
+  { id: 'personal_assistant', shortName: 'Assistant Agent', accent: 'violet', icon: Sparkles },
+  { id: 'email', shortName: 'Email Agent', accent: 'amber', icon: Mail },
+  { id: 'business', shortName: 'Business Agent', accent: 'sky', icon: Briefcase },
+  { id: 'automation', shortName: 'System Agent', accent: 'emerald', icon: Workflow },
+];
+
+const ACCENT_WAVE_COLORS: Record<string, string> = {
+  emerald: '#34d399',
+  cyan: '#22d3ee',
+  violet: '#a78bfa',
+  amber: '#fbbf24',
+  sky: '#38bdf8',
+};
+
+const WAVE_BAR_HEIGHTS = [4, 7, 11, 6, 14, 9, 16, 10, 5, 13, 8, 15, 7, 11, 6, 12, 8, 4];
+
+function createdAtToMs(val: unknown): number {
+  if (!val) return 0;
+  if (typeof val === 'number') return val;
+  if (typeof val === 'object') {
+    const obj = val as { toMillis?: () => number; seconds?: number };
+    if (typeof obj.toMillis === 'function') return obj.toMillis();
+    if (typeof obj.seconds === 'number') return obj.seconds * 1000;
+  }
+  return 0;
+}
+
+function RadialGauge({
+  label,
+  value,
+  strokeColor,
+}: {
+  label: string;
+  value: number | null;
+  strokeColor: string;
+}) {
+  const clamped = value === null ? 0 : Math.max(0, Math.min(100, value));
+  const r = 30;
+  const circumference = 2 * Math.PI * r;
+  const dashOffset = circumference - (clamped / 100) * circumference;
+
+  return (
+    <div className="flex flex-col items-center justify-center">
+      <div className="relative w-20 h-20 flex items-center justify-center">
+        <svg className="w-20 h-20 -rotate-90" viewBox="0 0 76 76" aria-hidden="true">
+          <circle
+            cx="38"
+            cy="38"
+            r={r}
+            fill="none"
+            stroke="rgba(34, 211, 238, 0.14)"
+            strokeWidth="6"
+          />
+          <circle
+            cx="38"
+            cy="38"
+            r={r}
+            fill="none"
+            stroke={strokeColor}
+            strokeWidth="6"
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={dashOffset}
+            style={{ transition: 'stroke-dashoffset 450ms ease' }}
+          />
+        </svg>
+        <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+          <span className="text-[10px] uppercase tracking-wider text-slate-400">{label}</span>
+          <span className="text-sm font-mono font-semibold tabular-nums text-slate-100">
+            {value === null ? '--' : `${Math.round(clamped)}%`}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function DashboardView({
+  userName,
+  tasks,
+  memories,
+  agentRuns,
+  agentSequences,
+  onQuickCommand,
+  onToggleTask,
+  onConnectWorkspace,
+}: DashboardViewProps) {
+  const coreState = useJarvisStore((s) => s.coreState);
+  const emergencyStop = useJarvisStore((s) => s.emergencyStop);
+  const notifications = useJarvisStore((s) => s.notifications);
+  const dismissNotification = useJarvisStore((s) => s.dismissNotification);
+  const workspaceAuthorized = useJarvisStore((s) => s.workspaceAuthorized);
+  const wsConnected = useJarvisStore((s) => s.wsConnected);
+  const setActiveScreen = useJarvisStore((s) => s.setActiveScreen);
+  const setSelectedAgentId = useJarvisStore((s) => s.setSelectedAgentId);
+  const wakeEnabled = useJarvisStore((s) => s.wakeEnabled);
+  const wakeClapCount = useJarvisStore((s) => s.wakeClapCount);
+  const wakeStatusText = useJarvisStore((s) => s.wakeStatusText);
+  const setWakeEnabled = useJarvisStore((s) => s.setWakeEnabled);
+  const audioBands = useJarvisStore((s) => s.audioBands);
+  const audioLevel = useJarvisStore((s) => s.audioLevel);
+
+  const [commandInput, setCommandInput] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [timelineFilter, setTimelineFilter] = useState<'open' | 'all'>('open');
+  const [telemetry, setTelemetry] = useState<TelemetrySample | null>(null);
+  const telemetrySectionRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const pull = async () => {
+      try {
+        const sample = await authedFetch<TelemetrySample>('/api/system/telemetry');
+        if (!cancelled) setTelemetry(sample);
+      } catch {
+        // Keep last sample if transient failure
+      }
+    };
+    void pull();
+    const id = window.setInterval(() => {
+      void pull();
+    }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [agentRuns.length, emergencyStop]);
+
+  const openTasks = tasks.filter((t) => t.status === 'todo' || t.status === 'in_progress');
+  const displayedTasks = (timelineFilter === 'open' ? openTasks : tasks).slice(0, 4);
+  const shortTermCount = memories.filter((m) => m.layer === 'short_term').length;
+  const longTermCount = memories.filter((m) => m.layer === 'long_term').length;
+  const knowledgeCount = memories.filter((m) => m.layer === 'knowledge').length;
+  const runningAgentCount = agentRuns.filter((r) => r.status === 'running').length;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = commandInput.trim();
+    if (!trimmed || submitting || emergencyStop) return;
+    playStarkCue('activate');
+    setSubmitting(true);
+    try {
+      setCommandInput('');
+      await onQuickCommand(trimmed);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const runDirectPrompt = async (prompt: string) => {
+    if (submitting || emergencyStop) return;
+    playStarkCue('activate');
+    setSubmitting(true);
+    try {
+      await onQuickCommand(prompt);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Build real Live Intelligence Feed items from notifications, open tasks, and recent agent runs
+  const feedItems: Array<{
+    id: string;
+    tag: 'INFO' | 'WARN' | 'TASK' | 'RUN';
+    title: string;
+    subtitle: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  }> = [];
+
+  for (const n of notifications.slice(0, 2)) {
+    feedItems.push({
+      id: n.id,
+      tag: n.level === 'warning' || n.level === 'error' ? 'WARN' : 'INFO',
+      title: n.title,
+      subtitle: n.message,
+      actionLabel: 'Dismiss',
+      onAction: () => dismissNotification(n.id),
+    });
+  }
+
+  const highPriorityTasks = openTasks.filter((t) => t.priority === 'high');
+  if (highPriorityTasks.length > 0) {
+    feedItems.push({
+      id: 'feed-high-tasks',
+      tag: 'WARN',
+      title: `${highPriorityTasks.length} high-priority task${highPriorityTasks.length > 1 ? 's' : ''} open`,
+      subtitle: highPriorityTasks[0].title,
+      actionLabel: 'View Tasks',
+      onAction: () => {
+        playStarkCue('nav');
+        setActiveScreen('tasks');
+      },
+    });
+  }
+
+  for (const run of agentRuns.slice(0, 3)) {
+    feedItems.push({
+      id: `feed-run-${run.id}`,
+      tag: 'RUN',
+      title: `${run.agentName} · ${run.status}`,
+      subtitle: run.intent,
+      actionLabel: `${run.durationMs}ms`,
+      onAction: () => {
+        playStarkCue('nav');
+        setActiveScreen('agents');
+      },
+    });
+  }
+
+  const isDockAudioActive = coreState === 'speaking' || coreState === 'listening' || audioLevel > 0.015;
+
+  return (
+    <div className={emergencyStop ? 'space-y-4' : 'space-y-4 hud-dashboard-active'}>
+      {/* Row 1: AI Core Overview | Central JARVIS AI Core | Live Intelligence Feed */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+        {/* Left: AI Core Overview */}
+        <section className="xl:col-span-3 hud-panel rounded-xl p-4 flex flex-col justify-between space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-display font-semibold tracking-wider uppercase text-cyan-200">
+              AI Core Overview
+            </h2>
+            <span className="text-[11px] font-mono text-slate-400 truncate max-w-[110px]">
+              {userName}
+            </span>
+          </div>
+
+          <div className="space-y-2 flex-1 flex flex-col justify-between">
+            <div className="hud-tile hud-tile-active rounded-lg px-3 py-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Cpu className="w-4 h-4 text-cyan-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-200">AI Core</div>
+                  <div className="text-[11px] font-mono text-emerald-400 capitalize truncate">
+                    {emergencyStop ? 'Halted' : coreState === 'idle' ? 'Active' : coreState}
+                  </div>
+                </div>
+              </div>
+              <span className="text-[11px] font-mono tabular-nums text-cyan-300/80">
+                {telemetry ? `${telemetry.neuralPercent.toFixed(0)}%` : '--'}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                playStarkCue('nav');
+                setActiveScreen('memory');
+              }}
+              className="hud-tile rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-left w-full"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Database className="w-4 h-4 text-sky-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-200">Memory</div>
+                  <div className="text-[11px] font-mono tabular-nums text-cyan-300 truncate">
+                    {memories.length} Stored
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                playStarkCue('nav');
+                setActiveScreen('voice');
+              }}
+              className="hud-tile rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-left w-full"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Mic className="w-4 h-4 text-emerald-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-200">Voice</div>
+                  <div className="text-[11px] font-mono text-emerald-300 truncate">
+                    {wakeEnabled ? `Wake Armed (${wakeClapCount}/2)` : 'Online'}
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                playStarkCue('nav');
+                setActiveScreen('agents');
+              }}
+              className="hud-tile rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-left w-full"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Bot className="w-4 h-4 text-violet-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-200">Agents</div>
+                  <div className="text-[11px] font-mono tabular-nums text-violet-300 truncate">
+                    {runningAgentCount > 0
+                      ? `${runningAgentCount} Running`
+                      : `${agentRuns.length} Logged · ${AGENT_CATALOG.length} Ready`}
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                playStarkCue('nav');
+                if (workspaceAuthorized) {
+                  setActiveScreen('integrations');
+                } else {
+                  void onConnectWorkspace();
+                }
+              }}
+              className="hud-tile rounded-lg px-3 py-2 flex items-center justify-between gap-2 text-left w-full"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Globe className="w-4 h-4 text-amber-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-200">Workspace</div>
+                  <div
+                    className={`text-[11px] font-mono truncate ${
+                      workspaceAuthorized ? 'text-amber-300' : 'text-cyan-300'
+                    }`}
+                  >
+                    {workspaceAuthorized ? 'Authorized' : 'Connect OAuth'}
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            </button>
+
+            <div className="hud-tile rounded-lg px-3 py-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-slate-200">System</div>
+                  <div
+                    className={`text-[11px] font-mono truncate ${
+                      emergencyStop
+                        ? 'text-red-400'
+                        : wsConnected
+                          ? 'text-emerald-400'
+                          : 'text-amber-300'
+                    }`}
+                  >
+                    {emergencyStop ? 'Halted' : wsConnected ? 'Optimal' : 'Syncing'}
+                  </div>
+                </div>
+              </div>
+              <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                {openTasks.length} open
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* Center: Holographic JARVIS AI Core + Directive Console */}
+        <section className="xl:col-span-6 flex flex-col gap-3">
+          <JarvisCore3D state={coreState} heroCenterpiece className="flex-1" />
+
+          <form onSubmit={handleSubmit} className="hud-panel rounded-xl p-3 space-y-2">
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={commandInput}
+                onChange={(e) => setCommandInput(e.target.value)}
+                disabled={emergencyStop || submitting}
+                placeholder="Issue a natural language directive to JARVIS..."
+                className="flex-1 bg-[#02060D] border border-cyan-500/25 rounded-lg px-3.5 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+              />
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="submit"
+                  disabled={emergencyStop || submitting || !commandInput.trim()}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-cyan-500 text-slate-950 rounded-lg hover:bg-cyan-400 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {submitting ? 'Routing...' : 'Execute'}
+                </button>
+                <button
+                  type="button"
+                  disabled={emergencyStop}
+                  onClick={() => {
+                    playStarkCue(wakeEnabled ? 'nav' : 'activate');
+                    setWakeEnabled(!wakeEnabled);
+                  }}
+                  className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                    wakeEnabled
+                      ? 'bg-cyan-500/20 border-cyan-400/55 text-cyan-200 hover:bg-cyan-500/30'
+                      : 'border-cyan-500/25 bg-[#02060D] text-slate-300 hover:bg-cyan-500/10'
+                  } disabled:opacity-45`}
+                >
+                  {wakeEnabled ? `Wake (${wakeClapCount}/2)` : '2-Clap Wake'}
+                </button>
+              </div>
+            </div>
+            {wakeEnabled && (
+              <div className="text-[11px] font-mono text-cyan-300/90">
+                Clap Wake · {wakeClapCount}/2 Claps · {wakeStatusText}
+              </div>
+            )}
+          </form>
+        </section>
+
+        {/* Right: Live Intelligence Feed */}
+        <section className="xl:col-span-3 hud-panel rounded-xl p-4 flex flex-col justify-between space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-display font-semibold tracking-wider uppercase text-cyan-200">
+              Live Intelligence Feed
+            </h2>
+            <span
+              className={`text-[10px] font-mono uppercase tracking-wider ${
+                wsConnected ? 'text-emerald-400' : 'text-amber-300'
+              }`}
+            >
+              {wsConnected ? 'Live' : 'Sync'}
+            </span>
+          </div>
+
+          {feedItems.length === 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center text-center py-6 space-y-2">
+              <Activity className="w-5 h-5 text-cyan-400/70" />
+              <p className="text-xs text-slate-400 max-w-[200px]">
+                All intelligence channels are nominal. Run a directive or task to populate live
+                events.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2 flex-1 overflow-y-auto max-h-[340px] pr-0.5">
+              {feedItems.slice(0, 6).map((item) => (
+                <div
+                  key={item.id}
+                  className="hud-tile rounded-lg p-2.5 flex items-start justify-between gap-2"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-xs font-medium text-slate-100 truncate">{item.title}</div>
+                    <div className="text-[11px] text-slate-400 truncate">{item.subtitle}</div>
+                  </div>
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    <span
+                      className={`text-[10px] font-mono font-semibold ${
+                        item.tag === 'WARN'
+                          ? 'text-amber-300'
+                          : item.tag === 'RUN'
+                            ? 'text-emerald-300'
+                            : 'text-cyan-300'
+                      }`}
+                    >
+                      {item.tag}
+                    </span>
+                    {item.actionLabel && item.onAction && (
+                      <button
+                        type="button"
+                        onClick={item.onAction}
+                        className="text-[10px] text-cyan-400 hover:text-cyan-200 whitespace-nowrap"
+                      >
+                        {item.actionLabel}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="pt-1 border-t border-cyan-500/15 flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                playStarkCue('nav');
+                setActiveScreen('agents');
+              }}
+              className="text-xs text-cyan-300 hover:text-cyan-200 inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              View All Intelligence <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </section>
+      </div>
+
+      {/* Row 2: Active Agents | Mission Timeline | Quick Commands */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+        {/* Left: Active Agents (2x3 Grid) */}
+        <section className="xl:col-span-5 hud-panel rounded-xl p-4 space-y-3 flex flex-col justify-between">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-display font-semibold tracking-wider uppercase text-cyan-200">
+              Active Agents
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                playStarkCue('nav');
+                setActiveScreen('agents');
+              }}
+              className="text-xs text-cyan-300 hover:text-cyan-200 inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              View All <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 flex-1">
+            {FEATURED_AGENTS.map((agent) => {
+              const Icon = agent.icon;
+              const latestRun = agentRuns.find((r) => r.agentId === agent.id);
+              const isRunning = latestRun?.status === 'running';
+              const isRecent =
+                Boolean(latestRun) && Date.now() - createdAtToMs(latestRun?.createdAt) < 15 * 60_000;
+              const statusLabel = isRunning
+                ? 'Active'
+                : isRecent
+                  ? 'Ready'
+                  : 'Standby';
+              const strokeColor = ACCENT_WAVE_COLORS[agent.accent];
+
+              return (
+                <button
+                  key={agent.id}
+                  type="button"
+                  onClick={() => {
+                    playStarkCue('nav');
+                    setSelectedAgentId(agent.id);
+                    setActiveScreen('agents');
+                  }}
+                  className={`hud-tile rounded-lg p-3 text-left flex flex-col justify-between gap-2 group ${
+                    isRunning || isRecent ? 'hud-tile-active' : ''
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-7 h-7 rounded-md border border-cyan-500/25 bg-[#020813] flex items-center justify-center shrink-0">
+                      <Icon className="w-3.5 h-3.5 text-cyan-300" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-slate-100 truncate group-hover:text-cyan-200">
+                        {agent.shortName}
+                      </div>
+                      <div
+                        className={`text-[10px] font-mono ${
+                          isRunning || isRecent ? 'text-emerald-400' : 'text-amber-300/85'
+                        }`}
+                      >
+                        {statusLabel}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Mini Agent Activity Waveform */}
+                  <div className="flex items-end gap-[2px] h-4 pt-1" aria-hidden="true">
+                    {WAVE_BAR_HEIGHTS.map((h, i) => (
+                      <span
+                        key={i}
+                        className="flex-1 rounded-xs opacity-80"
+                        style={{
+                          height: `${Math.max(20, Math.round((h / 16) * 100))}%`,
+                          backgroundColor: strokeColor,
+                          opacity: isRunning || isRecent ? 0.85 : 0.38,
+                        }}
+                      />
+                    ))}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Center: Mission Timeline (Real Tasks) */}
+        <section className="xl:col-span-4 hud-panel rounded-xl p-4 space-y-3 flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-display font-semibold tracking-wider uppercase text-cyan-200">
+              Mission Timeline
+            </h2>
+            <div className="flex items-center gap-1 p-0.5 rounded-md bg-[#02060D] border border-cyan-500/20">
+              <button
+                type="button"
+                onClick={() => {
+                  playStarkCue('nav');
+                  setTimelineFilter('open');
+                }}
+                className={`px-2 py-0.5 text-[11px] rounded transition-colors ${
+                  timelineFilter === 'open'
+                    ? 'bg-cyan-500/20 text-cyan-200'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Open
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  playStarkCue('nav');
+                  setTimelineFilter('all');
+                }}
+                className={`px-2 py-0.5 text-[11px] rounded transition-colors ${
+                  timelineFilter === 'all'
+                    ? 'bg-cyan-500/20 text-cyan-200'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                All
+              </button>
+            </div>
+          </div>
+
+          {displayedTasks.length === 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center text-center py-6 space-y-2">
+              <CheckCircle2 className="w-5 h-5 text-emerald-400/75" />
+              <p className="text-xs text-slate-400">
+                No tasks in this queue. Add missions in the Task Manager or generate a plan.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5 flex-1">
+              {displayedTasks.map((task) => {
+                const done = task.status === 'completed';
+                const barWidth = done ? '100%' : task.priority === 'high' ? '78%' : '52%';
+                const barColor = done
+                  ? 'bg-emerald-400'
+                  : task.priority === 'high'
+                    ? 'bg-amber-400'
+                    : 'bg-cyan-400';
+
+                return (
+                  <div key={task.id} className="flex items-center gap-3 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => void onToggleTask(task)}
+                      aria-label={`Toggle ${task.title}`}
+                      className="text-slate-400 hover:text-cyan-300 shrink-0"
+                    >
+                      {done ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                      ) : (
+                        <Circle className="w-4 h-4" />
+                      )}
+                    </button>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`truncate font-medium ${
+                            done ? 'line-through text-slate-500' : 'text-slate-200'
+                          }`}
+                        >
+                          {task.title}
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                          {done ? 'Done' : task.dueAt || task.priority}
+                        </span>
+                      </div>
+                      <div className="h-1 w-full rounded-full bg-slate-800/90 overflow-hidden">
+                        <div className={`h-full ${barColor}`} style={{ width: barWidth }} />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="pt-1 border-t border-cyan-500/15 flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                playStarkCue('nav');
+                setActiveScreen('tasks');
+              }}
+              className="text-xs text-cyan-300 hover:text-cyan-200 inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              View Full Schedule <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </section>
+
+        {/* Right: Quick Commands */}
+        <section className="xl:col-span-3 hud-panel rounded-xl p-4 space-y-3 flex flex-col justify-between">
+          <h2 className="text-xs font-display font-semibold tracking-wider uppercase text-cyan-200">
+            Quick Commands
+          </h2>
+
+          <div className="space-y-2 flex-1 flex flex-col justify-between">
+            <button
+              type="button"
+              onClick={() => {
+                playStarkCue('nav');
+                setActiveScreen('tasks');
+              }}
+              className="hud-tile rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:text-cyan-200 inline-flex items-center gap-2.5 w-full whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span className="truncate">Start New Task</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={emergencyStop || submitting}
+              onClick={() =>
+                void runDirectPrompt(
+                  "Check my calendar for today and summarize upcoming meetings and open slots.",
+                )
+              }
+              className="hud-tile rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:text-cyan-200 inline-flex items-center gap-2.5 w-full whitespace-nowrap disabled:opacity-50"
+            >
+              <Calendar className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span className="truncate">Check Calendar Today</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={emergencyStop || submitting}
+              onClick={() =>
+                void runDirectPrompt(
+                  'Summarize my recent important emails and highlight anything urgent.',
+                )
+              }
+              className="hud-tile rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:text-cyan-200 inline-flex items-center gap-2.5 w-full whitespace-nowrap disabled:opacity-50"
+            >
+              <Mail className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span className="truncate">Summarize Important Emails</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                playStarkCue('nav');
+                setActiveScreen('voice');
+              }}
+              className="hud-tile rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:text-cyan-200 inline-flex items-center gap-2.5 w-full whitespace-nowrap"
+            >
+              <Mic className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span className="truncate">Start Voice Chat</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                playStarkCue('nav');
+                setActiveScreen('automation');
+              }}
+              className="hud-tile rounded-lg px-3 py-2 text-left text-xs font-medium text-slate-200 hover:text-cyan-200 inline-flex items-center gap-2.5 w-full whitespace-nowrap"
+            >
+              <Play className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+              <span className="truncate">Run Workflow</span>
+            </button>
+          </div>
+        </section>
+      </div>
+
+      {/* Row 3: System Monitor | Memory Insights | Integrations & Engines */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+        {/* Left: System Monitor (3 Circular Gauges) */}
+        <section className="xl:col-span-4 hud-panel rounded-xl p-4 flex flex-col justify-between space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-display font-semibold tracking-wider uppercase text-cyan-200">
+              System Monitor
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                playStarkCue('nav');
+                telemetrySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              }}
+              className="text-xs text-cyan-300 hover:text-cyan-200 inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              Live D3 Graph <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 py-2 flex-1 items-center">
+            <RadialGauge
+              label="CPU"
+              value={telemetry ? telemetry.cpuPercent : null}
+              strokeColor="#22d3ee"
+            />
+            <RadialGauge
+              label="RAM"
+              value={telemetry ? telemetry.memoryPercent : null}
+              strokeColor="#38bdf8"
+            />
+            <RadialGauge
+              label="Neural"
+              value={telemetry ? telemetry.neuralPercent : null}
+              strokeColor="#fbbf24"
+            />
+          </div>
+
+          <div className="pt-2 border-t border-cyan-500/15 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-400">
+            <span>Heap: {telemetry ? `${telemetry.heapUsedMb} MB` : '--'}</span>
+            <span>Load: {telemetry ? telemetry.loadAvg1m.toFixed(2) : '--'}</span>
+            <span>Runs: {agentRuns.length}</span>
+          </div>
+        </section>
+
+        {/* Center: Memory Insights (Constellation Map + Stats) */}
+        <section className="xl:col-span-4 hud-panel rounded-xl p-4 flex flex-col justify-between space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-display font-semibold tracking-wider uppercase text-cyan-200">
+              Memory Insights
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                playStarkCue('nav');
+                setActiveScreen('memory');
+              }}
+              className="text-xs text-cyan-300 hover:text-cyan-200 inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              View Memory Map <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-12 gap-3 items-center flex-1">
+            {/* Semantic Constellation Graph */}
+            <div className="col-span-7 h-28 rounded-lg border border-cyan-500/15 bg-[#02060D]/80 flex items-center justify-center p-2">
+              <svg className="w-full h-full" viewBox="0 0 200 100" aria-label="Semantic memory constellation">
+                <g stroke="rgba(56, 189, 248, 0.38)" strokeWidth="1">
+                  <line x1="22" y1="68" x2="54" y2="38" />
+                  <line x1="54" y1="38" x2="88" y2="56" />
+                  <line x1="88" y1="56" x2="118" y2="24" />
+                  <line x1="118" y1="24" x2="152" y2="48" />
+                  <line x1="152" y1="48" x2="180" y2="30" />
+                  <line x1="88" y1="56" x2="132" y2="76" />
+                  <line x1="132" y1="76" x2="152" y2="48" />
+                </g>
+                {[
+                  { x: 22, y: 68, r: 3, c: '#22d3ee' },
+                  { x: 54, y: 38, r: 3.5, c: '#67e8f9' },
+                  { x: 88, y: 56, r: 4, c: '#fbbf24' },
+                  { x: 118, y: 24, r: 3, c: '#22d3ee' },
+                  { x: 132, y: 76, r: 3, c: '#38bdf8' },
+                  { x: 152, y: 48, r: 4, c: '#67e8f9' },
+                  { x: 180, y: 30, r: 3, c: '#fbbf24' },
+                ].map((pt, idx) => (
+                  <g key={idx}>
+                    <circle cx={pt.x} cy={pt.y} r={pt.r + 3} fill={pt.c} opacity="0.18" />
+                    <circle cx={pt.x} cy={pt.y} r={pt.r} fill={pt.c} />
+                  </g>
+                ))}
+              </svg>
+            </div>
+
+            <div className="col-span-5 space-y-2 text-xs">
+              <div>
+                <div className="text-[11px] text-slate-400">Memories</div>
+                <div className="text-base font-mono font-semibold tabular-nums text-cyan-200">
+                  {memories.length}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-400">Short / Long</div>
+                <div className="text-xs font-mono tabular-nums text-slate-200">
+                  {shortTermCount} / {longTermCount}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-400">Knowledge</div>
+                <div className="text-xs font-mono tabular-nums text-amber-300">
+                  {knowledgeCount}
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Right: Integrations & Engines Status Matrix */}
+        <section className="xl:col-span-4 hud-panel rounded-xl p-4 flex flex-col justify-between space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-display font-semibold tracking-wider uppercase text-cyan-200">
+              Engines & Workspace
+            </h2>
+            <span className="text-[11px] font-mono text-emerald-400">
+              {workspaceAuthorized ? 'All Connected' : 'Core Active'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 flex-1">
+            {[
+              { name: 'Gemini Core', status: 'Connected', ok: true, target: 'chat' as const },
+              { name: 'Live Search', status: 'Active', ok: true, target: 'research' as const },
+              { name: 'URL Context', status: 'Active', ok: true, target: 'research' as const },
+              { name: 'Node Sandbox', status: 'Armed', ok: true, target: 'agents' as const },
+              {
+                name: 'Gmail API',
+                status: workspaceAuthorized ? 'Connected' : 'Auth Req',
+                ok: workspaceAuthorized,
+                target: 'integrations' as const,
+              },
+              {
+                name: 'Calendar',
+                status: workspaceAuthorized ? 'Connected' : 'Auth Req',
+                ok: workspaceAuthorized,
+                target: 'integrations' as const,
+              },
+              {
+                name: 'Drive & Docs',
+                status: workspaceAuthorized ? 'Connected' : 'Auth Req',
+                ok: workspaceAuthorized,
+                target: 'integrations' as const,
+              },
+              {
+                name: 'Sheets',
+                status: workspaceAuthorized ? 'Connected' : 'Auth Req',
+                ok: workspaceAuthorized,
+                target: 'integrations' as const,
+              },
+              {
+                name: '2-Clap Wake',
+                status: wakeEnabled ? 'Armed' : 'Standby',
+                ok: wakeEnabled,
+                target: 'settings' as const,
+              },
+            ].map((item) => (
+              <button
+                key={item.name}
+                type="button"
+                onClick={() => {
+                  playStarkCue('nav');
+                  if (!item.ok && item.target === 'integrations') {
+                    void onConnectWorkspace();
+                  } else {
+                    setActiveScreen(item.target);
+                  }
+                }}
+                className={`hud-tile rounded-lg px-2.5 py-2 text-left flex flex-col justify-between gap-0.5 ${
+                  item.ok ? 'hud-tile-active' : ''
+                }`}
+              >
+                <span className="text-[11px] font-medium text-slate-200 truncate">{item.name}</span>
+                <span
+                  className={`text-[10px] font-mono truncate ${
+                    item.ok ? 'text-emerald-400' : 'text-amber-300/85'
+                  }`}
+                >
+                  {item.status}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <div className="pt-1 border-t border-cyan-500/15 flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                playStarkCue('nav');
+                setActiveScreen('integrations');
+              }}
+              className="text-xs text-cyan-300 hover:text-cyan-200 inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              Manage Integrations <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </section>
+      </div>
+
+      {/* Row 4: Expandable Stark Industries Agent Sequence Quick-Launch & Live D3 Telemetry */}
+      <AgentSequenceQuickLaunch sequences={agentSequences} memories={memories} />
+
+      <div ref={telemetrySectionRef} className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+        <div className="xl:col-span-7 flex flex-col [&>section]:flex-1">
+          <TelemetryGraphWidget agentRunCount={agentRuns.length} />
+        </div>
+        <div className="xl:col-span-5 flex flex-col [&>section]:flex-1">
+          <ResourceHealthWidget agentRunCount={agentRuns.length} />
+        </div>
+      </div>
+
+      {/* Bottom Command Dock */}
+      <div className="hidden md:flex items-center justify-between gap-4 pt-1 pb-2">
+        <div className="flex items-center gap-2.5">
+          <div className="hud-panel rounded-lg px-3 py-1.5 text-xs flex items-center gap-2">
+            <Zap className="w-3.5 h-3.5 text-cyan-400" />
+            <span className="text-slate-400">Channel</span>
+            <span className={`font-mono ${wsConnected ? 'text-emerald-400' : 'text-amber-300'}`}>
+              {wsConnected ? 'Connected' : 'Syncing'}
+            </span>
+          </div>
+          <div className="hud-panel rounded-lg px-3 py-1.5 text-xs flex items-center gap-2">
+            <Brain className="w-3.5 h-3.5 text-amber-300" />
+            <span className="text-slate-400">Sequences</span>
+            <span className="font-mono tabular-nums text-cyan-200">
+              {agentSequences.length + 3}
+            </span>
+          </div>
+        </div>
+
+        {/* Central Glowing Talk to JARVIS Pill */}
+        <button
+          type="button"
+          onClick={() => {
+            playStarkCue('activate');
+            setActiveScreen('voice');
+          }}
+          className="jarvis-talk-dock rounded-full px-7 py-2.5 flex items-center gap-4 group"
+        >
+          <div className="flex items-center gap-[2px] h-4" aria-hidden="true">
+            {[0.4, 0.7, 1, 0.65, 0.85, 0.45].map((w, idx) => {
+              const band = audioBands[idx] ?? 0;
+              const pct = isDockAudioActive
+                ? Math.max(20, Math.round(band * 100 * w))
+                : Math.round(w * 65);
+              return (
+                <span
+                  key={idx}
+                  className="w-[2.5px] rounded-xs bg-cyan-300 transition-[height] duration-100"
+                  style={{ height: `${pct}%` }}
+                />
+              );
+            })}
+          </div>
+
+          <div className="text-center leading-tight">
+            <div className="font-display text-xs font-bold tracking-[0.2em] text-cyan-100 uppercase">
+              Talk to JARVIS
+            </div>
+            <div className="text-[10px] text-cyan-300/85">
+              {wakeEnabled
+                ? 'Listening for wake trigger...'
+                : isDockAudioActive
+                  ? 'Audio stream active'
+                  : 'Open real-time voice channel'}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-[2px] h-4" aria-hidden="true">
+            {[0.45, 0.85, 0.65, 1, 0.7, 0.4].map((w, idx) => {
+              const band = audioBands[idx + 6] ?? 0;
+              const pct = isDockAudioActive
+                ? Math.max(20, Math.round(band * 100 * w))
+                : Math.round(w * 65);
+              return (
+                <span
+                  key={idx}
+                  className="w-[2.5px] rounded-xs bg-cyan-300 transition-[height] duration-100"
+                  style={{ height: `${pct}%` }}
+                />
+              );
+            })}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          disabled={emergencyStop || submitting}
+          onClick={() =>
+            void runDirectPrompt(
+              'Deliver a concise executive briefing covering my current tasks, recent agent runs, and calendar priorities for today.',
+            )
+          }
+          className="hud-panel rounded-lg px-4 py-2 text-xs font-medium text-cyan-200 hover:text-cyan-100 inline-flex items-center gap-2 whitespace-nowrap shrink-0 disabled:opacity-50"
+        >
+          <ArrowRight className="w-3.5 h-3.5 text-cyan-400" />
+          Executive Briefing
+        </button>
+      </div>
+    </div>
+  );
+}

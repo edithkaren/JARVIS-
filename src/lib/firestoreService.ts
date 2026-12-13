@@ -1,0 +1,707 @@
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import type { User } from 'firebase/auth';
+import { auth, db } from './firebase';
+import type {
+  AgentRunRecord,
+  AgentSequenceRecord,
+  AgentSequenceStep,
+  AuditLogRecord,
+  AutomationRecord,
+  ChatMessageRecord,
+  ConversationRecord,
+  KnowledgeDocRecord,
+  MemoryLayer,
+  MemoryRecord,
+  TaskRecord,
+  UserProfileRecord,
+} from '../types/jarvis';
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+function getUid(): string {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('User must be signed in.');
+  return uid;
+}
+
+export async function ensureUserProfile(user: User): Promise<UserProfileRecord> {
+  const path = `users/${user.uid}`;
+  const ref = doc(db, 'users', user.uid);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      return snap.data() as UserProfileRecord;
+    }
+    const profilePayload = {
+      uid: user.uid,
+      email: (user.email || '').slice(0, 254),
+      displayName: (user.displayName || 'Operator').slice(0, 120),
+      voiceEnabled: true,
+      preferredVoice: 'Kore' as const,
+      voicePitch: 0,
+      voiceSpeed: 1.0,
+      wakePhrases: ['Wake up JARVIS'],
+      emergencyStop: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(ref, profilePayload);
+    const created = await getDoc(ref);
+    return (created.data() || profilePayload) as UserProfileRecord;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateUserPreferences(
+  uid: string,
+  updates: Partial<
+    Pick<
+      UserProfileRecord,
+      | 'displayName'
+      | 'voiceEnabled'
+      | 'preferredVoice'
+      | 'voicePitch'
+      | 'voiceSpeed'
+      | 'wakePhrases'
+      | 'emergencyStop'
+    >
+  >,
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      ...updates,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// Conversations & Messages
+export function subscribeConversations(
+  uid: string,
+  onData: (items: ConversationRecord[]) => void,
+): Unsubscribe {
+  const path = 'conversations';
+  const q = query(
+    collection(db, path),
+    where('ownerId', '==', uid),
+    orderBy('updatedAt', 'desc'),
+    limit(25),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ConversationRecord, 'id'>) })));
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path),
+  );
+}
+
+export async function createConversation(
+  title: string,
+  activeAgentId = 'auto',
+): Promise<string> {
+  const uid = getUid();
+  const path = 'conversations';
+  try {
+    const docRef = await addDoc(collection(db, path), {
+      ownerId: uid,
+      title: title.slice(0, 160) || 'New Session',
+      activeAgentId: activeAgentId.slice(0, 64),
+      lastMessagePreview: 'Session initialized',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return docRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateConversationMeta(
+  conversationId: string,
+  updates: { title?: string; activeAgentId?: string; lastMessagePreview?: string },
+): Promise<void> {
+  const path = `conversations/${conversationId}`;
+  try {
+    await updateDoc(doc(db, 'conversations', conversationId), {
+      ...updates,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeMessages(
+  conversationId: string,
+  onData: (items: ChatMessageRecord[]) => void,
+): Unsubscribe {
+  const path = `conversations/${conversationId}/messages`;
+  const q = query(collection(db, path), orderBy('createdAt', 'asc'), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessageRecord, 'id'>) })));
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path),
+  );
+}
+
+export async function addConversationMessage(
+  conversationId: string,
+  msg: {
+    role: 'user' | 'assistant' | 'system';
+    content: string;
+    agentId: string;
+    epistemicLabel: 'verified' | 'retrieved' | 'inferred' | 'mixed';
+  },
+): Promise<string> {
+  const uid = getUid();
+  const path = `conversations/${conversationId}/messages`;
+  try {
+    const docRef = await addDoc(collection(db, path), {
+      ownerId: uid,
+      role: msg.role,
+      content: msg.content.slice(0, 32000),
+      agentId: msg.agentId.slice(0, 64),
+      epistemicLabel: msg.epistemicLabel,
+      createdAt: serverTimestamp(),
+    });
+    return docRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+// Memories
+export function subscribeMemories(
+  uid: string,
+  onData: (items: MemoryRecord[]) => void,
+): Unsubscribe {
+  const path = 'memories';
+  const q = query(
+    collection(db, path),
+    where('ownerId', '==', uid),
+    orderBy('updatedAt', 'desc'),
+    limit(100),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MemoryRecord, 'id'>) })));
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path),
+  );
+}
+
+export async function createMemoryRecord(input: {
+  layer: MemoryLayer;
+  title: string;
+  content: string;
+  sourceType: 'verified' | 'retrieved' | 'inferred';
+  tags: string[];
+  embedding: number[];
+}): Promise<string> {
+  const uid = getUid();
+  const path = 'memories';
+  try {
+    const ref = await addDoc(collection(db, path), {
+      ownerId: uid,
+      layer: input.layer,
+      title: input.title.slice(0, 160),
+      content: input.content.slice(0, 16000),
+      sourceType: input.sourceType,
+      tags: input.tags.slice(0, 10).map((t) => String(t).slice(0, 40)),
+      embedding: input.embedding.slice(0, 3072),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteMemoryRecord(id: string): Promise<void> {
+  const path = `memories/${id}`;
+  try {
+    await deleteDoc(doc(db, 'memories', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// Tasks
+export function subscribeTasks(
+  uid: string,
+  onData: (items: TaskRecord[]) => void,
+): Unsubscribe {
+  const path = 'tasks';
+  const q = query(
+    collection(db, path),
+    where('ownerId', '==', uid),
+    orderBy('updatedAt', 'desc'),
+    limit(100),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TaskRecord, 'id'>) })));
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path),
+  );
+}
+
+export async function createTaskRecord(input: {
+  title: string;
+  description: string;
+  priority: 'low' | 'medium' | 'high' | 'critical';
+  dueAt: string;
+  agentId: string;
+}): Promise<string> {
+  const uid = getUid();
+  const path = 'tasks';
+  try {
+    const ref = await addDoc(collection(db, path), {
+      ownerId: uid,
+      title: input.title.slice(0, 200),
+      description: input.description.slice(0, 2000),
+      status: 'todo',
+      priority: input.priority,
+      dueAt: input.dueAt.slice(0, 64),
+      agentId: input.agentId.slice(0, 64),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateTaskRecord(
+  id: string,
+  updates: Partial<Pick<TaskRecord, 'title' | 'description' | 'status' | 'priority' | 'dueAt' | 'agentId'>>,
+): Promise<void> {
+  const path = `tasks/${id}`;
+  try {
+    await updateDoc(doc(db, 'tasks', id), {
+      ...updates,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteTaskRecord(id: string): Promise<void> {
+  const path = `tasks/${id}`;
+  try {
+    await deleteDoc(doc(db, 'tasks', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// Automations
+export function subscribeAutomations(
+  uid: string,
+  onData: (items: AutomationRecord[]) => void,
+): Unsubscribe {
+  const path = 'automations';
+  const q = query(
+    collection(db, path),
+    where('ownerId', '==', uid),
+    orderBy('updatedAt', 'desc'),
+    limit(50),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AutomationRecord, 'id'>) })));
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path),
+  );
+}
+
+export async function createAutomationRecord(input: {
+  name: string;
+  triggerType: 'schedule' | 'webhook' | 'manual';
+  scheduleExpr: string;
+  targetAgent: string;
+  actionPrompt: string;
+}): Promise<string> {
+  const uid = getUid();
+  const path = 'automations';
+  try {
+    const ref = await addDoc(collection(db, path), {
+      ownerId: uid,
+      name: input.name.slice(0, 120),
+      triggerType: input.triggerType,
+      scheduleExpr: input.scheduleExpr.slice(0, 64),
+      targetAgent: input.targetAgent.slice(0, 64),
+      actionPrompt: input.actionPrompt.slice(0, 4000),
+      enabled: true,
+      lastOutput: 'Awaiting first execution',
+      status: 'idle',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateAutomationRecord(
+  id: string,
+  updates: Partial<Pick<AutomationRecord, 'enabled' | 'lastOutput' | 'status' | 'name' | 'actionPrompt' | 'scheduleExpr'>>,
+): Promise<void> {
+  const path = `automations/${id}`;
+  try {
+    await updateDoc(doc(db, 'automations', id), {
+      ...updates,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteAutomationRecord(id: string): Promise<void> {
+  const path = `automations/${id}`;
+  try {
+    await deleteDoc(doc(db, 'automations', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// Agent Runs
+export function subscribeAgentRuns(
+  uid: string,
+  onData: (items: AgentRunRecord[]) => void,
+): Unsubscribe {
+  const path = 'agentRuns';
+  const q = query(
+    collection(db, path),
+    where('ownerId', '==', uid),
+    orderBy('createdAt', 'desc'),
+    limit(40),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AgentRunRecord, 'id'>) })));
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path),
+  );
+}
+
+export async function logAgentRun(input: {
+  agentId: string;
+  agentName: string;
+  intent: string;
+  status: 'running' | 'awaiting_confirmation' | 'completed' | 'failed' | 'halted';
+  inputSummary: string;
+  outputSummary: string;
+  durationMs: number;
+}): Promise<string> {
+  const uid = getUid();
+  const path = 'agentRuns';
+  try {
+    const ref = await addDoc(collection(db, path), {
+      ownerId: uid,
+      agentId: input.agentId.slice(0, 64),
+      agentName: input.agentName.slice(0, 80),
+      intent: input.intent.slice(0, 200),
+      status: input.status,
+      inputSummary: input.inputSummary.slice(0, 2000),
+      outputSummary: input.outputSummary.slice(0, 16000),
+      durationMs: Math.max(0, input.durationMs),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+// Knowledge Base Docs
+export function subscribeKnowledgeDocs(
+  uid: string,
+  onData: (items: KnowledgeDocRecord[]) => void,
+): Unsubscribe {
+  const path = 'knowledgeDocs';
+  const q = query(
+    collection(db, path),
+    where('ownerId', '==', uid),
+    orderBy('updatedAt', 'desc'),
+    limit(50),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<KnowledgeDocRecord, 'id'>) })));
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path),
+  );
+}
+
+export async function createKnowledgeDoc(input: {
+  title: string;
+  docType: 'document' | 'research_report' | 'dataset' | 'note';
+  content: string;
+  summary: string;
+  mimeType: string;
+}): Promise<string> {
+  const uid = getUid();
+  const path = 'knowledgeDocs';
+  try {
+    const ref = await addDoc(collection(db, path), {
+      ownerId: uid,
+      title: input.title.slice(0, 200),
+      docType: input.docType,
+      content: input.content.slice(0, 48000),
+      summary: input.summary.slice(0, 2000),
+      mimeType: input.mimeType.slice(0, 80),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteKnowledgeDoc(id: string): Promise<void> {
+  const path = `knowledgeDocs/${id}`;
+  try {
+    await deleteDoc(doc(db, 'knowledgeDocs', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// Immutable Audit Logs
+export async function fetchAuditLogs(uid: string): Promise<AuditLogRecord[]> {
+  const path = 'auditLogs';
+  try {
+    const q = query(
+      collection(db, path),
+      where('ownerId', '==', uid),
+      orderBy('createdAt', 'desc'),
+      limit(50),
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AuditLogRecord, 'id'>) }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createAuditLog(input: {
+  action: string;
+  resource: string;
+  riskLevel: 'low' | 'medium' | 'high';
+  approved: boolean;
+  details: string;
+}): Promise<string> {
+  const uid = getUid();
+  const path = 'auditLogs';
+  try {
+    const ref = await addDoc(collection(db, path), {
+      ownerId: uid,
+      action: input.action.slice(0, 120),
+      resource: input.resource.slice(0, 160),
+      riskLevel: input.riskLevel,
+      approved: input.approved,
+      details: input.details.slice(0, 2000),
+      createdAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+// Custom Multi-Agent Quick-Launch Sequences
+function timestampMs(val: unknown): number {
+  if (!val) return 0;
+  if (typeof val === 'object' && val !== null && 'toMillis' in val) {
+    const fn = (val as { toMillis?: () => number }).toMillis;
+    if (typeof fn === 'function') return fn();
+  }
+  if (typeof val === 'number') return val;
+  return 0;
+}
+
+export function subscribeAgentSequences(
+  uid: string,
+  onData: (items: AgentSequenceRecord[]) => void,
+): Unsubscribe {
+  const path = 'agentSequences';
+  const q = query(collection(db, path), where('ownerId', '==', uid), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<AgentSequenceRecord, 'id'>) }))
+        .sort((a, b) => timestampMs(b.updatedAt) - timestampMs(a.updatedAt));
+      onData(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path),
+  );
+}
+
+function sanitizeSequenceSteps(steps: AgentSequenceStep[]): AgentSequenceStep[] {
+  return steps
+    .slice(0, 6)
+    .map((step) => ({
+      agentId: step.agentId,
+      prompt: step.prompt.trim().slice(0, 2000),
+    }))
+    .filter((step) => step.prompt.length > 0);
+}
+
+export async function createAgentSequence(input: {
+  name: string;
+  description: string;
+  steps: AgentSequenceStep[];
+}): Promise<string> {
+  const uid = getUid();
+  const path = 'agentSequences';
+  const cleanSteps = sanitizeSequenceSteps(input.steps);
+  if (cleanSteps.length === 0) {
+    throw new Error('At least one step with a prompt is required.');
+  }
+  try {
+    const ref = await addDoc(collection(db, path), {
+      ownerId: uid,
+      name: input.name.trim().slice(0, 100) || 'Custom Sequence',
+      description: input.description.trim().slice(0, 240),
+      steps: cleanSteps,
+      lastRunStatus: 'idle',
+      lastRunSummary: '',
+      runCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateAgentSequence(
+  id: string,
+  updates: Partial<
+    Pick<
+      AgentSequenceRecord,
+      'name' | 'description' | 'steps' | 'lastRunStatus' | 'lastRunSummary' | 'runCount'
+    >
+  >,
+): Promise<void> {
+  const path = `agentSequences/${id}`;
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (updates.name !== undefined) payload.name = updates.name.trim().slice(0, 100) || 'Custom Sequence';
+  if (updates.description !== undefined) payload.description = updates.description.trim().slice(0, 240);
+  if (updates.steps !== undefined) {
+    const cleanSteps = sanitizeSequenceSteps(updates.steps);
+    if (cleanSteps.length === 0) {
+      throw new Error('At least one step with a prompt is required.');
+    }
+    payload.steps = cleanSteps;
+  }
+  if (updates.lastRunStatus !== undefined) payload.lastRunStatus = updates.lastRunStatus;
+  if (updates.lastRunSummary !== undefined) payload.lastRunSummary = updates.lastRunSummary.slice(0, 4000);
+  if (updates.runCount !== undefined) payload.runCount = Math.max(0, updates.runCount);
+
+  try {
+    await updateDoc(doc(db, 'agentSequences', id), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteAgentSequence(id: string): Promise<void> {
+  const path = `agentSequences/${id}`;
+  try {
+    await deleteDoc(doc(db, 'agentSequences', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
