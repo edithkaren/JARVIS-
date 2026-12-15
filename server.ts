@@ -12,8 +12,9 @@ import { AGENT_CATALOG, getAgentById } from './src/server/agents.ts';
 import { cosineSimilarity, generateEmbedding } from './src/server/embeddings.ts';
 import { generateContentResilient, MODELS, parseGeminiError, ttsAi } from './src/server/gemini.ts';
 import { orchestrateJarvisTurn, runResearchQuery } from './src/server/intelligence.ts';
+import { fetchLiveTrendingNews } from './src/server/liveFeed.ts';
 import { executeInSandbox, validateExternalUrl } from './src/server/sandbox.ts';
-import type { AgentId, ChatAttachment } from './src/types/jarvis.ts';
+import type { AgentId, ChatAttachment, LiveFeedCategory } from './src/types/jarvis.ts';
 
 function handleAiError(res: Response, contextLabel: string, error: unknown): void {
   const parsed = parseGeminiError(error);
@@ -584,6 +585,35 @@ async function startServer() {
       res.json(report);
     } catch (error) {
       handleAiError(res, 'Research error', error);
+    }
+  });
+
+  // Live Feed: Global Tech, Business, Startups & AI Tools Trending News (Google Search Grounded)
+  app.get('/api/live-feed/news', async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    if (emergencyHaltedUsers.has(uid)) {
+      res.status(423).json({ error: 'Emergency stop is active.' });
+      return;
+    }
+
+    const rawCategory = String(req.query.category || 'all').trim();
+    const validCategories = new Set<LiveFeedCategory>([
+      'all',
+      'world_tech',
+      'business',
+      'startups',
+      'ai_tools',
+    ]);
+    const category: LiveFeedCategory = validCategories.has(rawCategory as LiveFeedCategory)
+      ? (rawCategory as LiveFeedCategory)
+      : 'all';
+    const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+
+    try {
+      const feed = await fetchLiveTrendingNews(category, forceRefresh);
+      res.json(feed);
+    } catch (error) {
+      handleAiError(res, 'Live feed news error', error);
     }
   });
 

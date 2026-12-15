@@ -32,6 +32,7 @@ import {
   useJarvisStore,
 } from '../../store/useJarvisStore';
 import type { AuditLogRecord, StarkAudioPreset, UserProfileRecord } from '../../types/jarvis';
+import { WakeCalibrationSliders } from '../WakeCalibrationSliders';
 
 interface SettingsViewProps {
   uid: string;
@@ -902,6 +903,8 @@ export function SettingsView({
             {wakeSaving ? 'Saving Phrases...' : 'Save Wake Phrases'}
           </button>
         </div>
+
+        <WakeCalibrationSliders />
       </section>
 
       {/* Google Sign-In & Session Control */}

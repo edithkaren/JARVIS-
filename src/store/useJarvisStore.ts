@@ -15,7 +15,11 @@ const HUD_MODE_STORAGE_KEY = 'jarvis_hud_view_mode';
 const HUD_NEON_STORAGE_KEY = 'jarvis_hud_neon_pulse';
 const HUD_AUDIO_ENABLED_KEY = 'jarvis_hud_audio_enabled';
 const HUD_AUDIO_PROFILE_KEY = 'jarvis_hud_audio_profile';
+const WAKE_CALIBRATION_STORAGE_KEY = 'jarvis_wake_calibration';
 const ZERO_AUDIO_BANDS = Array.from({ length: 16 }, () => 0);
+
+export const DEFAULT_WAKE_SENSITIVITY = 0.65;
+export const DEFAULT_WAKE_NOISE_THRESHOLD = 0.35;
 
 export const DEFAULT_HUD_AUDIO_PROFILE: HudAudioProfile = {
   preset: 'stark_harmonic',
@@ -111,6 +115,61 @@ function readInitialAudioProfile(): HudAudioProfile {
   return { ...DEFAULT_HUD_AUDIO_PROFILE };
 }
 
+function clampWakeUnit(value: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Number(num.toFixed(2))));
+}
+
+function readInitialWakeCalibration(): { wakeSensitivity: number; wakeNoiseThreshold: number } {
+  try {
+    if (typeof window !== 'undefined') {
+      const raw = window.localStorage.getItem(WAKE_CALIBRATION_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          wakeSensitivity?: unknown;
+          wakeNoiseThreshold?: unknown;
+        };
+        return {
+          wakeSensitivity: clampWakeUnit(
+            parsed.wakeSensitivity,
+            0.1,
+            1.0,
+            DEFAULT_WAKE_SENSITIVITY,
+          ),
+          wakeNoiseThreshold: clampWakeUnit(
+            parsed.wakeNoiseThreshold,
+            0.0,
+            1.0,
+            DEFAULT_WAKE_NOISE_THRESHOLD,
+          ),
+        };
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return {
+    wakeSensitivity: DEFAULT_WAKE_SENSITIVITY,
+    wakeNoiseThreshold: DEFAULT_WAKE_NOISE_THRESHOLD,
+  };
+}
+
+function persistWakeCalibration(wakeSensitivity: number, wakeNoiseThreshold: number): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(
+        WAKE_CALIBRATION_STORAGE_KEY,
+        JSON.stringify({ wakeSensitivity, wakeNoiseThreshold }),
+      );
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+const initialWakeCalibration = readInitialWakeCalibration();
+
 interface JarvisState {
   activeScreen: NavScreen;
   coreState: CoreVisualState;
@@ -131,6 +190,8 @@ interface JarvisState {
   wakeTranscript: string;
   wakeStatusText: string;
   customWakePhrases: string[];
+  wakeSensitivity: number;
+  wakeNoiseThreshold: number;
   audioLevel: number;
   audioBands: number[];
   audioPeakHz: number | null;
@@ -160,6 +221,9 @@ interface JarvisState {
     wakeStatusText?: string;
   }) => void;
   setCustomWakePhrases: (phrases: string[]) => void;
+  setWakeSensitivity: (value: number) => void;
+  setWakeNoiseThreshold: (value: number) => void;
+  resetWakeCalibration: () => void;
   setAudioTelemetry: (bands: number[], level: number, peakHz: number | null) => void;
   resetAudioTelemetry: () => void;
 }
@@ -184,6 +248,8 @@ export const useJarvisStore = create<JarvisState>((set) => ({
   wakeTranscript: '',
   wakeStatusText: 'Wake listener idle',
   customWakePhrases: ['Wake up JARVIS'],
+  wakeSensitivity: initialWakeCalibration.wakeSensitivity,
+  wakeNoiseThreshold: initialWakeCalibration.wakeNoiseThreshold,
   audioLevel: 0,
   audioBands: ZERO_AUDIO_BANDS,
   audioPeakHz: null,
@@ -304,6 +370,25 @@ export const useJarvisStore = create<JarvisState>((set) => ({
   setWakeState: (patch) => set((state) => ({ ...state, ...patch })),
   setCustomWakePhrases: (phrases) =>
     set({ customWakePhrases: normalizeWakePhrases(phrases) }),
+  setWakeSensitivity: (value) =>
+    set((state) => {
+      const wakeSensitivity = clampWakeUnit(value, 0.1, 1.0, DEFAULT_WAKE_SENSITIVITY);
+      persistWakeCalibration(wakeSensitivity, state.wakeNoiseThreshold);
+      return { wakeSensitivity };
+    }),
+  setWakeNoiseThreshold: (value) =>
+    set((state) => {
+      const wakeNoiseThreshold = clampWakeUnit(value, 0.0, 1.0, DEFAULT_WAKE_NOISE_THRESHOLD);
+      persistWakeCalibration(state.wakeSensitivity, wakeNoiseThreshold);
+      return { wakeNoiseThreshold };
+    }),
+  resetWakeCalibration: () => {
+    persistWakeCalibration(DEFAULT_WAKE_SENSITIVITY, DEFAULT_WAKE_NOISE_THRESHOLD);
+    set({
+      wakeSensitivity: DEFAULT_WAKE_SENSITIVITY,
+      wakeNoiseThreshold: DEFAULT_WAKE_NOISE_THRESHOLD,
+    });
+  },
   setAudioTelemetry: (audioBands, audioLevel, audioPeakHz) =>
     set({ audioBands, audioLevel, audioPeakHz }),
   resetAudioTelemetry: () =>

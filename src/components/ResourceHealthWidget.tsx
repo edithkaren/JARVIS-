@@ -31,7 +31,9 @@ export function ResourceHealthWidget({ agentRunCount }: ResourceHealthWidgetProp
     try {
       const sample = await authedFetch<TelemetrySample>('/api/system/telemetry');
       const rttMs = Math.max(1, Math.round(performance.now() - start));
-      setTelemetry(sample);
+      if (sample && typeof sample.memoryPercent === 'number' && Number.isFinite(sample.memoryPercent)) {
+        setTelemetry(sample);
+      }
       setLatencyHistory((prev) =>
         [...prev, { rttMs, ok: true, at: Date.now() }].slice(-MAX_LATENCY_POINTS),
       );

@@ -4,6 +4,8 @@ import { ConfirmationModal } from './components/ConfirmationModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HudModeToolbar } from './components/HudModeToolbar';
 import { JarvisCore3D } from './components/JarvisCore3D';
+import { LiveFeedWindow } from './components/LiveFeedWindow';
+import { QuickActionWorkflowDrawer } from './components/QuickActionWorkflowDrawer';
 import { Sidebar } from './components/Sidebar';
 import { StarkHudOverlay } from './components/StarkHudOverlay';
 import { TopBar } from './components/TopBar';
@@ -76,6 +78,7 @@ import type {
 
 const MOBILE_SCREENS: Array<{ id: NavScreen; label: string }> = [
   { id: 'dashboard', label: 'Dashboard' },
+  { id: 'live_feed', label: 'Live Feed' },
   { id: 'chat', label: 'Chat' },
   { id: 'voice', label: 'Voice' },
   { id: 'agents', label: 'Agents' },
@@ -108,6 +111,8 @@ function JarvisShell() {
   const setWakeState = useJarvisStore((s) => s.setWakeState);
   const customWakePhrases = useJarvisStore((s) => s.customWakePhrases);
   const setCustomWakePhrases = useJarvisStore((s) => s.setCustomWakePhrases);
+  const wakeSensitivity = useJarvisStore((s) => s.wakeSensitivity);
+  const wakeNoiseThreshold = useJarvisStore((s) => s.wakeNoiseThreshold);
 
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -248,6 +253,8 @@ function JarvisShell() {
 
     const detector = new DoubleClapWakeDetector({
       customPhrases: useJarvisStore.getState().customWakePhrases,
+      sensitivity: useJarvisStore.getState().wakeSensitivity,
+      noiseThreshold: useJarvisStore.getState().wakeNoiseThreshold,
       onStateChange: ({ stage, clapCount, statusText, transcript }) => {
         setWakeState({
           wakeStage: stage,
@@ -340,6 +347,13 @@ function JarvisShell() {
   useEffect(() => {
     wakeDetectorRef.current?.setCustomPhrases(customWakePhrases);
   }, [customWakePhrases]);
+
+  useEffect(() => {
+    wakeDetectorRef.current?.setAudioThresholds({
+      sensitivity: wakeSensitivity,
+      noiseThreshold: wakeNoiseThreshold,
+    });
+  }, [wakeSensitivity, wakeNoiseThreshold]);
 
   useEffect(() => {
     const handleHudClick = (event: MouseEvent) => {
@@ -1071,6 +1085,14 @@ function JarvisShell() {
             />
           )}
 
+          {activeScreen === 'live_feed' && (
+            <LiveFeedWindow
+              tasks={tasks}
+              mode="full"
+              onAnalyzeNews={handleQuickDashboardCommand}
+            />
+          )}
+
           {activeScreen === 'chat' && (
             <ChatView
               conversations={conversations}
@@ -1135,6 +1157,15 @@ function JarvisShell() {
         onConfirm={handleConfirmAction}
         onCancel={handleCancelAction}
       />
+
+      {activeScreen === 'dashboard' && (
+        <QuickActionWorkflowDrawer
+          sequences={agentSequences}
+          automations={automations}
+          memories={memories}
+          onOpenAutomationStudio={() => setActiveScreen('automation')}
+        />
+      )}
     </div>
   );
 }

@@ -14,6 +14,23 @@ type SeriesFilter = 'both' | 'cpu' | 'neural';
 
 const MAX_SAMPLES = 30;
 
+function isValidTelemetrySample(val: unknown): val is TelemetrySample {
+  if (!val || typeof val !== 'object') return false;
+  const s = val as Record<string, unknown>;
+  return (
+    typeof s.timestamp === 'number' &&
+    Number.isFinite(s.timestamp) &&
+    typeof s.cpuPercent === 'number' &&
+    Number.isFinite(s.cpuPercent) &&
+    typeof s.neuralPercent === 'number' &&
+    Number.isFinite(s.neuralPercent) &&
+    typeof s.memoryPercent === 'number' &&
+    Number.isFinite(s.memoryPercent) &&
+    typeof s.loadAvg1m === 'number' &&
+    Number.isFinite(s.loadAvg1m)
+  );
+}
+
 export function TelemetryGraphWidget({ agentRunCount }: TelemetryGraphWidgetProps) {
   const hudViewMode = useJarvisStore((s) => s.hudViewMode);
   const emergencyStop = useJarvisStore((s) => s.emergencyStop);
@@ -48,6 +65,7 @@ export function TelemetryGraphWidget({ agentRunCount }: TelemetryGraphWidgetProp
       try {
         const point = await authedFetch<TelemetrySample>('/api/system/telemetry');
         if (cancelled) return;
+        if (!isValidTelemetrySample(point)) return;
         setFetchError('');
         setSamples((prev) => [...prev, point].slice(-MAX_SAMPLES));
       } catch (err) {
@@ -186,7 +204,7 @@ export function TelemetryGraphWidget({ agentRunCount }: TelemetryGraphWidgetProp
           .area<TelemetrySample>()
           .x((_d, i) => xScale(i))
           .y0(innerH)
-          .y1((d) => yScale(d.cpuPercent))
+          .y1((d) => yScale(Number.isFinite(d.cpuPercent) ? d.cpuPercent : 0))
           .curve(d3.curveMonotoneX);
         rootG
           .append('path')
@@ -198,7 +216,7 @@ export function TelemetryGraphWidget({ agentRunCount }: TelemetryGraphWidgetProp
       const cpuLine = d3
         .line<TelemetrySample>()
         .x((_d, i) => xScale(i))
-        .y((d) => yScale(d.cpuPercent))
+        .y((d) => yScale(Number.isFinite(d.cpuPercent) ? d.cpuPercent : 0))
         .curve(d3.curveMonotoneX);
 
       rootG
@@ -216,7 +234,7 @@ export function TelemetryGraphWidget({ agentRunCount }: TelemetryGraphWidgetProp
           .area<TelemetrySample>()
           .x((_d, i) => xScale(i))
           .y0(innerH)
-          .y1((d) => yScale(d.neuralPercent))
+          .y1((d) => yScale(Number.isFinite(d.neuralPercent) ? d.neuralPercent : 0))
           .curve(d3.curveMonotoneX);
         rootG
           .append('path')
@@ -228,7 +246,7 @@ export function TelemetryGraphWidget({ agentRunCount }: TelemetryGraphWidgetProp
       const neuralLine = d3
         .line<TelemetrySample>()
         .x((_d, i) => xScale(i))
-        .y((d) => yScale(d.neuralPercent))
+        .y((d) => yScale(Number.isFinite(d.neuralPercent) ? d.neuralPercent : 0))
         .curve(d3.curveMonotoneX);
 
       rootG
@@ -258,7 +276,7 @@ export function TelemetryGraphWidget({ agentRunCount }: TelemetryGraphWidgetProp
         .attr('stroke-dasharray', '3 3');
     }
 
-    if (showCpu && activePoint) {
+    if (showCpu && activePoint && Number.isFinite(activePoint.cpuPercent)) {
       rootG
         .append('circle')
         .attr('cx', ax)
@@ -269,7 +287,7 @@ export function TelemetryGraphWidget({ agentRunCount }: TelemetryGraphWidgetProp
         .attr('stroke-width', 2);
     }
 
-    if (showNeural && activePoint) {
+    if (showNeural && activePoint && Number.isFinite(activePoint.neuralPercent)) {
       rootG
         .append('circle')
         .attr('cx', ax)
@@ -318,11 +336,17 @@ export function TelemetryGraphWidget({ agentRunCount }: TelemetryGraphWidgetProp
           <div className="flex items-center gap-4 text-xs">
             <span className="inline-flex items-center gap-1.5 text-cyan-300 font-mono tabular-nums">
               <span className="w-2.5 h-0.5 bg-cyan-400 inline-block" />
-              CPU {displaySample ? `${displaySample.cpuPercent.toFixed(1)}%` : '--'}
+              CPU{' '}
+              {displaySample && Number.isFinite(displaySample.cpuPercent)
+                ? `${displaySample.cpuPercent.toFixed(1)}%`
+                : '--'}
             </span>
             <span className="inline-flex items-center gap-1.5 text-amber-300 font-mono tabular-nums">
               <span className="w-2.5 h-0.5 bg-amber-400 inline-block" />
-              Neural {displaySample ? `${displaySample.neuralPercent.toFixed(1)}%` : '--'}
+              Neural{' '}
+              {displaySample && Number.isFinite(displaySample.neuralPercent)
+                ? `${displaySample.neuralPercent.toFixed(1)}%`
+                : '--'}
             </span>
           </div>
 
@@ -385,21 +409,23 @@ export function TelemetryGraphWidget({ agentRunCount }: TelemetryGraphWidgetProp
             System Memory
           </div>
           <div className="font-mono tabular-nums text-sm text-slate-100 mt-0.5">
-            {displaySample
-              ? `${displaySample.memoryPercent.toFixed(1)}% · ${displaySample.heapUsedMb} MB heap`
+            {displaySample && Number.isFinite(displaySample.memoryPercent)
+              ? `${displaySample.memoryPercent.toFixed(1)}% · ${displaySample.heapUsedMb ?? 0} MB heap`
               : '--'}
           </div>
         </div>
         <div>
           <div className="text-slate-400">Load Average (1m)</div>
           <div className="font-mono tabular-nums text-sm text-slate-100 mt-0.5">
-            {displaySample ? displaySample.loadAvg1m.toFixed(2) : '--'}
+            {displaySample && Number.isFinite(displaySample.loadAvg1m)
+              ? displaySample.loadAvg1m.toFixed(2)
+              : '--'}
           </div>
         </div>
         <div>
           <div className="text-slate-400">Active Orchestrations</div>
           <div className="font-mono tabular-nums text-sm text-cyan-300 mt-0.5">
-            {displaySample ? `${displaySample.activeExecutions} running` : '--'}
+            {displaySample ? `${displaySample.activeExecutions ?? 0} running` : '--'}
           </div>
         </div>
         <div>

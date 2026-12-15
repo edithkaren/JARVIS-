@@ -23,7 +23,18 @@ export async function authedFetch<T = unknown>(
   }
 
   const response = await fetch(url, { ...init, headers });
-  const data = (await response.json().catch(() => ({}))) as { error?: string; code?: string };
+  const text = await response.text();
+  let data: { error?: string; code?: string } = {};
+
+  if (text) {
+    try {
+      data = JSON.parse(text) as { error?: string; code?: string };
+    } catch {
+      if (response.ok) {
+        throw new Error(`Invalid JSON response from ${url}`);
+      }
+    }
+  }
 
   if (!response.ok) {
     const err = new Error(data.error || `Request failed with status ${response.status}`);

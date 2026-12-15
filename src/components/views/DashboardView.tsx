@@ -36,8 +36,10 @@ import type {
   TaskRecord,
   TelemetrySample,
 } from '../../types/jarvis';
+import { AgentPerformanceChartWidget } from '../AgentPerformanceChartWidget';
 import { AgentSequenceQuickLaunch } from '../AgentSequenceQuickLaunch';
 import { JarvisCore3D } from '../JarvisCore3D';
+import { LiveFeedWindow } from '../LiveFeedWindow';
 import { ResourceHealthWidget } from '../ResourceHealthWidget';
 import { TelemetryGraphWidget } from '../TelemetryGraphWidget';
 
@@ -173,7 +175,18 @@ export function DashboardView({
     const pull = async () => {
       try {
         const sample = await authedFetch<TelemetrySample>('/api/system/telemetry');
-        if (!cancelled) setTelemetry(sample);
+        if (
+          !cancelled &&
+          sample &&
+          typeof sample.cpuPercent === 'number' &&
+          Number.isFinite(sample.cpuPercent) &&
+          typeof sample.neuralPercent === 'number' &&
+          Number.isFinite(sample.neuralPercent) &&
+          typeof sample.loadAvg1m === 'number' &&
+          Number.isFinite(sample.loadAvg1m)
+        ) {
+          setTelemetry(sample);
+        }
       } catch {
         // Keep last sample if transient failure
       }
@@ -299,7 +312,9 @@ export function DashboardView({
                 </div>
               </div>
               <span className="text-[11px] font-mono tabular-nums text-cyan-300/80">
-                {telemetry ? `${telemetry.neuralPercent.toFixed(0)}%` : '--'}
+                {telemetry && Number.isFinite(telemetry.neuralPercent)
+                  ? `${telemetry.neuralPercent.toFixed(0)}%`
+                  : '--'}
               </span>
             </div>
 
@@ -420,7 +435,12 @@ export function DashboardView({
 
         {/* Center: Holographic JARVIS AI Core + Directive Console */}
         <section className="xl:col-span-6 flex flex-col gap-3">
-          <JarvisCore3D state={coreState} heroCenterpiece className="flex-1" />
+          <JarvisCore3D
+            state={coreState}
+            audioLevel={audioLevel}
+            heroCenterpiece
+            className="flex-1"
+          />
 
           <form onSubmit={handleSubmit} className="hud-panel rounded-xl p-3 space-y-2">
             <div className="flex flex-col sm:flex-row gap-2">
@@ -847,8 +867,13 @@ export function DashboardView({
           </div>
 
           <div className="pt-2 border-t border-cyan-500/15 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-400">
-            <span>Heap: {telemetry ? `${telemetry.heapUsedMb} MB` : '--'}</span>
-            <span>Load: {telemetry ? telemetry.loadAvg1m.toFixed(2) : '--'}</span>
+            <span>Heap: {telemetry ? `${telemetry.heapUsedMb ?? 0} MB` : '--'}</span>
+            <span>
+              Load:{' '}
+              {telemetry && Number.isFinite(telemetry.loadAvg1m)
+                ? telemetry.loadAvg1m.toFixed(2)
+                : '--'}
+            </span>
             <span>Runs: {agentRuns.length}</span>
           </div>
         </section>
@@ -1025,6 +1050,17 @@ export function DashboardView({
           <ResourceHealthWidget agentRunCount={agentRuns.length} />
         </div>
       </div>
+
+      {/* Row 5: 7-Day Agent Execution Time & Success Rate Analytics (Recharts) */}
+      <AgentPerformanceChartWidget agentRuns={agentRuns} />
+
+      {/* Row 6: Live Feed Scrolled Window (Live Task Monitor & Global Tech/Business/Startups/AI News) */}
+      <LiveFeedWindow
+        tasks={tasks}
+        mode="embedded"
+        onOpenFullWindow={() => setActiveScreen('live_feed')}
+        onAnalyzeNews={onQuickCommand}
+      />
 
       {/* Bottom Command Dock */}
       <div className="hidden md:flex items-center justify-between gap-4 pt-1 pb-2">

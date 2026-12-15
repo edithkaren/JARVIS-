@@ -9,6 +9,7 @@ import {
   MessageSquare,
   Mic,
   Plug,
+  Radio,
   Settings,
   Volume2,
   VolumeX,
@@ -34,6 +35,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'Command Center', icon: LayoutDashboard },
+  { id: 'live_feed', label: 'Live Feed', icon: Radio },
   { id: 'voice', label: 'AI Core & Voice', icon: Mic },
   { id: 'agents', label: 'Agents', icon: Bot },
   { id: 'tasks', label: 'Tasks', icon: CheckSquare },

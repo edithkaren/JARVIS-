@@ -4,6 +4,8 @@ import type { WakeStage } from '../types/jarvis';
 
 interface WakeDetectorCallbacks {
   customPhrases?: string[];
+  sensitivity?: number;
+  noiseThreshold?: number;
   onStateChange: (state: {
     stage: WakeStage;
     clapCount: number;
@@ -12,6 +14,15 @@ interface WakeDetectorCallbacks {
   }) => void;
   onWoken: (transcript: string) => void;
   onError: (message: string) => void;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function clampUnit(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.max(min, Math.min(max, value));
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -78,6 +89,7 @@ export class DoubleClapWakeDetector {
   private callbacks: WakeDetectorCallbacks;
   private stream: MediaStream | null = null;
   private audioCtx: AudioContext | null = null;
+  private highPassFilter: BiquadFilterNode | null = null;
   private analyser: AnalyserNode | null = null;
   private sampleTimer: number | null = null;
   private clapResetTimer: number | null = null;
@@ -90,6 +102,8 @@ export class DoubleClapWakeDetector {
   private running = false;
   private stage: WakeStage = 'off';
   private customPhrases: string[] = [];
+  private sensitivity = 0.65;
+  private noiseThreshold = 0.35;
   private noiseFloor = 0.015;
   private prevPeak = 0;
   private lastClapAt = 0;
@@ -99,10 +113,39 @@ export class DoubleClapWakeDetector {
   constructor(callbacks: WakeDetectorCallbacks) {
     this.callbacks = callbacks;
     this.customPhrases = callbacks.customPhrases ?? ['Wake up JARVIS'];
+    if (typeof callbacks.sensitivity === 'number') {
+      this.sensitivity = clampUnit(callbacks.sensitivity, 0.1, 1.0);
+    }
+    if (typeof callbacks.noiseThreshold === 'number') {
+      this.noiseThreshold = clampUnit(callbacks.noiseThreshold, 0.0, 1.0);
+    }
   }
 
   public setCustomPhrases(phrases: string[]): void {
     this.customPhrases = phrases.length > 0 ? phrases : ['Wake up JARVIS'];
+  }
+
+  public setAudioThresholds(thresholds: {
+    sensitivity?: number;
+    noiseThreshold?: number;
+  }): void {
+    if (typeof thresholds.sensitivity === 'number') {
+      this.sensitivity = clampUnit(thresholds.sensitivity, 0.1, 1.0);
+    }
+    if (typeof thresholds.noiseThreshold === 'number') {
+      this.noiseThreshold = clampUnit(thresholds.noiseThreshold, 0.0, 1.0);
+      if (this.highPassFilter && this.audioCtx) {
+        this.highPassFilter.frequency.setTargetAtTime(
+          this.getHighPassCutoffHz(),
+          this.audioCtx.currentTime,
+          0.03,
+        );
+      }
+    }
+  }
+
+  private getHighPassCutoffHz(): number {
+    return Math.round(60 + this.noiseThreshold * 360);
   }
 
   public isRunning(): boolean {
@@ -115,7 +158,7 @@ export class DoubleClapWakeDetector {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
-          noiseSuppression: false,
+          noiseSuppression: this.noiseThreshold >= 0.5,
           autoGainControl: true,
         },
       });
@@ -133,15 +176,22 @@ export class DoubleClapWakeDetector {
         await audioCtx.resume();
       }
       const source = audioCtx.createMediaStreamSource(stream);
+      const highPass = audioCtx.createBiquadFilter();
+      highPass.type = 'highpass';
+      highPass.frequency.value = this.getHighPassCutoffHz();
+      highPass.Q.value = 0.707;
+
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 1024;
       analyser.smoothingTimeConstant = 0.25;
-      source.connect(analyser);
+      source.connect(highPass);
+      highPass.connect(analyser);
 
       this.audioCtx = audioCtx;
+      this.highPassFilter = highPass;
       this.analyser = analyser;
       this.running = true;
-      this.noiseFloor = 0.015;
+      this.noiseFloor = Math.max(0.015, 0.006 + this.noiseThreshold * 0.054);
       this.prevPeak = 0;
       this.lastClapAt = 0;
 
@@ -181,8 +231,15 @@ export class DoubleClapWakeDetector {
 
         const now = performance.now();
 
+        const minNoiseFloor = 0.006 + this.noiseThreshold * 0.054;
+        const effectiveFloor = Math.max(minNoiseFloor, this.noiseFloor);
+
         if (this.stage === 'awaiting_phrase' && this.phraseWindowActive && !this.phraseResolved) {
-          if (rms > Math.max(0.035, this.noiseFloor * 2.2)) {
+          const speechGate = Math.max(
+            0.022 + this.noiseThreshold * 0.045,
+            effectiveFloor * lerp(2.6, 1.65, this.sensitivity),
+          );
+          if (rms > speechGate) {
             speechSawEnergy = true;
             speechQuietSince = 0;
           } else if (speechSawEnergy) {
@@ -199,15 +256,26 @@ export class DoubleClapWakeDetector {
         }
 
         if (this.stage === 'armed' || this.stage === 'clap_1') {
-          if (rms < this.noiseFloor * 2.1) {
-            this.noiseFloor = this.noiseFloor * 0.94 + rms * 0.06;
+          if (rms < effectiveFloor * 2.1) {
+            this.noiseFloor = Math.max(minNoiseFloor, this.noiseFloor * 0.94 + rms * 0.06);
           }
 
-          const threshold = Math.max(0.19, this.noiseFloor * 4.2);
-          const sharpAttack = peak >= this.prevPeak * 1.65;
+          const minClapPeak = lerp(0.34, 0.08, this.sensitivity);
+          const noiseMultiplier = lerp(5.6, 2.4, this.sensitivity);
+          const threshold = Math.max(minClapPeak, effectiveFloor * noiseMultiplier);
+          const sharpAttackRatio = lerp(1.95, 1.28, this.sensitivity);
+          const sharpAttack = peak >= Math.max(0.02, this.prevPeak) * sharpAttackRatio;
+          const minHighEnergy = lerp(34, 12, this.sensitivity) + this.noiseThreshold * 14;
+          const rmsAboveNoise = rms >= minNoiseFloor * 0.85;
           const debounceOk = now - this.lastClapAt >= 180;
 
-          if (peak >= threshold && sharpAttack && highEnergyAvg >= 24 && debounceOk) {
+          if (
+            peak >= threshold &&
+            sharpAttack &&
+            highEnergyAvg >= minHighEnergy &&
+            rmsAboveNoise &&
+            debounceOk
+          ) {
             this.lastClapAt = now;
             this.handleClapImpulse();
           }
@@ -238,6 +306,14 @@ export class DoubleClapWakeDetector {
     if (this.sampleTimer !== null) {
       window.clearInterval(this.sampleTimer);
       this.sampleTimer = null;
+    }
+    if (this.highPassFilter) {
+      try {
+        this.highPassFilter.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+      this.highPassFilter = null;
     }
     if (this.stream) {
       this.stream.getTracks().forEach((t) => t.stop());

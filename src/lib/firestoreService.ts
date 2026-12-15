@@ -457,7 +457,7 @@ export function subscribeAgentRuns(
     collection(db, path),
     where('ownerId', '==', uid),
     orderBy('createdAt', 'desc'),
-    limit(40),
+    limit(120),
   );
   return onSnapshot(
     q,

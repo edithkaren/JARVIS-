@@ -1,5 +1,6 @@
 export type NavScreen =
   | 'dashboard'
+  | 'live_feed'
   | 'chat'
   | 'voice'
   | 'agents'
@@ -253,4 +254,31 @@ export interface TelemetrySample {
   loadAvg1m: number;
   uptimeSec: number;
   halted: boolean;
+}
+
+export type LiveFeedCategory =
+  | 'all'
+  | 'world_tech'
+  | 'business'
+  | 'startups'
+  | 'ai_tools';
+
+export interface LiveNewsItem {
+  id: string;
+  title: string;
+  summary: string;
+  category: Exclude<LiveFeedCategory, 'all'>;
+  sourceName: string;
+  publishedLabel: string;
+  url: string;
+  topicTag: string;
+}
+
+export interface LiveFeedNewsResponse {
+  category: LiveFeedCategory;
+  items: LiveNewsItem[];
+  sources: GroundingSource[];
+  fetchedAt: number;
+  cached: boolean;
+  durationMs: number;
 }

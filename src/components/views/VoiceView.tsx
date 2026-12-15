@@ -12,6 +12,7 @@ import { useJarvisStore } from '../../store/useJarvisStore';
 import { JarvisCore3D } from '../JarvisCore3D';
 import { VoiceSpectrum3D } from '../VoiceSpectrum3D';
 import { VoiceVisualizerCanvas, type VisualizerMode } from '../VoiceVisualizerCanvas';
+import { WakeCalibrationSliders } from '../WakeCalibrationSliders';
 
 interface VoiceTurn {
   id: string;
@@ -492,6 +493,8 @@ export function VoiceView({
                       : ''
                   }.`}
             </div>
+
+            <WakeCalibrationSliders compact />
           </div>
         </div>
       </div>
