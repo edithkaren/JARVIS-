@@ -1,5 +1,6 @@
 export type NavScreen =
   | 'dashboard'
+  | 'world_monitor'
   | 'live_feed'
   | 'chat'
   | 'voice'
@@ -133,6 +134,17 @@ export interface MemoryRecord {
   similarity?: number;
 }
 
+export interface TaskSubtask {
+  id: string;
+  parentId: string | null;
+  title: string;
+  completed: boolean;
+  agentId?: string;
+  lastOutput?: string;
+}
+
+export type TaskRecurrence = 'none' | 'daily' | 'weekly' | 'weekdays' | 'monthly';
+
 export interface TaskRecord {
   id: string;
   ownerId: string;
@@ -142,8 +154,68 @@ export interface TaskRecord {
   priority: 'low' | 'medium' | 'high' | 'critical';
   dueAt: string;
   agentId: string;
+  subtasks?: TaskSubtask[];
+  recurrence?: TaskRecurrence;
+  order?: number;
   createdAt: unknown;
   updatedAt: unknown;
+}
+
+export interface GlobalCommandResult {
+  action:
+    | 'navigate'
+    | 'create_task'
+    | 'run_workflow'
+    | 'run_agent'
+    | 'research'
+    | 'toggle_theme'
+    | 'toggle_wake'
+    | 'unknown';
+  summary: string;
+  screen?: NavScreen;
+  agentId?: AgentId;
+  prompt?: string;
+  workflowId?: string;
+  taskTitle?: string;
+  taskPriority?: TaskRecord['priority'];
+}
+
+export type TaskVoiceActionType =
+  | 'create_task'
+  | 'add_subtask'
+  | 'toggle_subtask'
+  | 'delete_subtask'
+  | 'update_task'
+  | 'breakdown_task'
+  | 'delete_task'
+  | 'filter_tasks'
+  | 'expand_all'
+  | 'read_summary'
+  | 'unknown';
+
+export interface TaskVoicePlannedSubtask {
+  title: string;
+  children?: string[];
+}
+
+export interface TaskVoiceCommandResult {
+  action: TaskVoiceActionType;
+  confidence: number;
+  spokenSummary: string;
+  taskId?: string | null;
+  subtaskId?: string | null;
+  parentSubtaskId?: string | null;
+  title?: string;
+  description?: string;
+  priority?: 'low' | 'medium' | 'high' | 'critical';
+  status?: 'todo' | 'in_progress' | 'completed' | 'cancelled';
+  dueAt?: string;
+  agentId?: AgentId;
+  completed?: boolean;
+  items?: TaskVoicePlannedSubtask[];
+  filter?: 'all' | 'open' | 'in_progress' | 'completed';
+  searchQuery?: string;
+  expanded?: boolean;
 }
 
 export interface AutomationRecord {
@@ -157,6 +229,9 @@ export interface AutomationRecord {
   enabled: boolean;
   lastOutput: string;
   status: 'idle' | 'running' | 'succeeded' | 'failed';
+  webhookSecret?: string;
+  lastRunAt?: string;
+  runCount?: number;
   createdAt: unknown;
   updatedAt: unknown;
 }

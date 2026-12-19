@@ -478,7 +478,7 @@ export function QuickActionWorkflowDrawer({
         <aside
           id="quick-workflow-drawer"
           aria-label="Quick-access multi-agent automation workflows"
-          className="fixed bottom-20 right-4 sm:right-6 z-40 w-[min(92vw,420px)] max-h-[72vh] hud-panel rounded-xl flex flex-col overflow-hidden shadow-[0_20px_60px_rgba(2,6,13,0.92)] backdrop-blur-md"
+          className="fixed bottom-24 lg:bottom-36 right-4 sm:right-6 z-40 w-[min(92vw,420px)] max-h-[66vh] hud-panel rounded-xl flex flex-col overflow-hidden shadow-[0_20px_60px_rgba(2,6,13,0.92)] backdrop-blur-md"
         >
           {/* Drawer Header */}
           <div className="px-4 py-3 border-b border-cyan-500/20 flex items-center justify-between gap-3 bg-[#020814]/95">
@@ -730,7 +730,7 @@ export function QuickActionWorkflowDrawer({
           playStarkCue(open ? 'nav' : 'activate');
           setOpen((prev) => !prev);
         }}
-        className={`fixed bottom-5 right-4 sm:right-6 z-40 inline-flex items-center gap-2.5 px-4 py-2.5 rounded-full border text-xs font-semibold transition-all shadow-[0_10px_30px_rgba(2,6,13,0.85)] backdrop-blur-md whitespace-nowrap ${
+        className={`fixed bottom-12 lg:bottom-28 right-4 sm:right-6 z-40 inline-flex items-center gap-2.5 px-4 py-2 rounded-full border text-xs font-semibold transition-all shadow-[0_10px_30px_rgba(2,6,13,0.85)] backdrop-blur-md whitespace-nowrap ${
           open || activeRun?.running
             ? 'bg-cyan-500/20 border-cyan-300/75 text-cyan-100 shadow-[0_0_28px_rgba(34,211,238,0.45)]'
             : 'bg-[#041022]/95 border-cyan-500/45 text-cyan-200 hover:border-cyan-300/80 hover:bg-[#061830]'

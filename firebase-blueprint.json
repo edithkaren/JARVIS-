@@ -76,6 +76,9 @@
         "priority": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
         "dueAt": { "type": "string", "maxLength": 64 },
         "agentId": { "type": "string", "maxLength": 64 },
+        "subtasks": { "type": "array", "description": "Up to 40 sub-tasks and nested checklist items (id, parentId, title, completed, optional agentId and lastOutput)" },
+        "recurrence": { "type": "string", "enum": ["none", "daily", "weekly", "weekdays", "monthly"] },
+        "order": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -95,6 +98,9 @@
         "enabled": { "type": "boolean" },
         "lastOutput": { "type": "string", "maxLength": 8000 },
         "status": { "type": "string", "enum": ["idle", "running", "succeeded", "failed"] },
+        "webhookSecret": { "type": "string", "maxLength": 128 },
+        "lastRunAt": { "type": "string", "maxLength": 64 },
+        "runCount": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

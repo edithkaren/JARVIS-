@@ -89,6 +89,33 @@ function sleep(ms: number): Promise<void> {
 
 type GenerateContentParams = Parameters<typeof ai.models.generateContent>[0];
 
+// Short-lived circuit-breaker timestamps so transient demand spikes or Search Grounding
+// quota exhaustion do not stall every subsequent chat turn.
+let intelligenceCooldownUntil = 0;
+let searchGroundingCooldownUntil = 0;
+
+function hasSearchOrUrlTools(config: unknown): boolean {
+  if (!config || typeof config !== 'object') return false;
+  const tools = (config as { tools?: unknown }).tools;
+  return Array.isArray(tools) && tools.length > 0;
+}
+
+function cloneConfigForModel(
+  config: GenerateContentParams['config'],
+  targetModel: string,
+  stripTools: boolean,
+): GenerateContentParams['config'] {
+  if (!config || typeof config !== 'object') return config;
+  const next = { ...(config as Record<string, unknown>) };
+  if (targetModel === MODELS.LITE && 'thinkingConfig' in next) {
+    delete next.thinkingConfig;
+  }
+  if (stripTools && 'tools' in next) {
+    delete next.tools;
+  }
+  return next as GenerateContentParams['config'];
+}
+
 export async function generateContentResilient(
   params: GenerateContentParams,
   options?: {
@@ -96,58 +123,139 @@ export async function generateContentResilient(
     fallbackModel?: string;
     client?: GoogleGenAI;
     maxRetries?: number;
+    onToolsBypassed?: () => void;
   },
 ): Promise<GenerateContentResponse> {
   const client = options?.client ?? ai;
   const allowLiteFallback = options?.allowLiteFallback !== false;
   const maxRetries = options?.maxRetries ?? 1;
   const primaryFallback = options?.fallbackModel ?? (allowLiteFallback ? MODELS.LITE : undefined);
+  const hadTools = hasSearchOrUrlTools(params.config);
+
+  const now = Date.now();
+  const skipPrimaryDueToCooldown =
+    params.model === MODELS.INTELLIGENCE &&
+    Boolean(primaryFallback) &&
+    now < intelligenceCooldownUntil;
+
+  const initialStripTools = hadTools && now < searchGroundingCooldownUntil;
+  if (initialStripTools) {
+    options?.onToolsBypassed?.();
+  }
 
   let lastError: unknown;
 
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      return await client.models.generateContent(params);
-    } catch (err) {
-      lastError = err;
-      const parsed = parseGeminiError(err);
-      const isTransient = parsed.isQuotaError || parsed.status === 503;
-      const isModelNotFound =
-        parsed.status === 404 || /NOT_FOUND|is not found|not supported/i.test(parsed.message);
+  if (!skipPrimaryDueToCooldown) {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const effectiveConfig = cloneConfigForModel(params.config, params.model, initialStripTools);
+        return await client.models.generateContent({
+          ...params,
+          ...(effectiveConfig ? { config: effectiveConfig } : {}),
+        });
+      } catch (err) {
+        lastError = err;
+        const parsed = parseGeminiError(err);
+        const isTransient = parsed.isQuotaError || parsed.status === 503;
+        const isModelNotFound =
+          parsed.status === 404 || /NOT_FOUND|is not found|not supported/i.test(parsed.message);
 
-      if (!isTransient && !isModelNotFound) {
-        throw err;
-      }
+        if (params.model === MODELS.INTELLIGENCE && isTransient) {
+          intelligenceCooldownUntil = Date.now() + 45_000;
+        }
+        if (hadTools && !initialStripTools && parsed.isQuotaError) {
+          searchGroundingCooldownUntil = Date.now() + 120_000;
+        }
 
-      if (primaryFallback && params.model !== primaryFallback) {
-        const fallbackCandidates =
-          allowLiteFallback && primaryFallback !== MODELS.LITE
-            ? [primaryFallback, MODELS.LITE]
-            : [primaryFallback];
+        if (!isTransient && !isModelNotFound) {
+          throw err;
+        }
 
-        for (const candidateModel of fallbackCandidates) {
+        // If tools (e.g., googleSearch grounding) triggered a quota error on the primary model,
+        // retry the same model once without tools before stepping down, unless it's 503/404.
+        if (hadTools && !initialStripTools && parsed.isQuotaError && params.model !== MODELS.LITE) {
           try {
-            const candidateConfig = params.config ? { ...params.config } : undefined;
-            if (candidateModel === MODELS.LITE && candidateConfig && 'thinkingConfig' in candidateConfig) {
-              delete (candidateConfig as Record<string, unknown>).thinkingConfig;
-            }
-            return await ai.models.generateContent({
+            options?.onToolsBypassed?.();
+            const noToolConfig = cloneConfigForModel(params.config, params.model, true);
+            return await client.models.generateContent({
               ...params,
-              model: candidateModel,
-              ...(candidateConfig ? { config: candidateConfig } : {}),
+              ...(noToolConfig ? { config: noToolConfig } : {}),
             });
-          } catch (fallbackErr) {
-            lastError = fallbackErr;
+          } catch (noToolErr) {
+            lastError = noToolErr;
           }
         }
-      }
 
-      if (isModelNotFound) {
-        throw lastError;
-      }
+        if (isModelNotFound || (params.model === MODELS.INTELLIGENCE && parsed.status === 503)) {
+          break;
+        }
 
-      if (attempt < maxRetries) {
-        await sleep(1400 * (attempt + 1));
+        if (attempt < maxRetries) {
+          await sleep(1000 * (attempt + 1));
+        }
+      }
+    }
+  }
+
+  // Fallback model cascade (e.g., gemini-4-hydrogen -> gemini-3.5-flash-lite)
+  if (primaryFallback && params.model !== primaryFallback) {
+    const fallbackCandidates =
+      allowLiteFallback && primaryFallback !== MODELS.LITE
+        ? [primaryFallback, MODELS.LITE]
+        : [primaryFallback];
+
+    for (const candidateModel of fallbackCandidates) {
+      for (let fbAttempt = 0; fbAttempt <= 1; fbAttempt++) {
+        const shouldStripInitially = hadTools && Date.now() < searchGroundingCooldownUntil;
+        if (shouldStripInitially) {
+          options?.onToolsBypassed?.();
+        }
+        try {
+          const candidateConfig = cloneConfigForModel(
+            params.config,
+            candidateModel,
+            shouldStripInitially,
+          );
+          return await client.models.generateContent({
+            ...params,
+            model: candidateModel,
+            ...(candidateConfig ? { config: candidateConfig } : {}),
+          });
+        } catch (fallbackErr) {
+          lastError = fallbackErr;
+          const parsedFallback = parseGeminiError(fallbackErr);
+
+          // If fallback failed because of attached grounding tools (429 quota or unsupported),
+          // retry the fallback model without grounding tools so core intelligence still responds.
+          if (
+            hadTools &&
+            !shouldStripInitially &&
+            (parsedFallback.isQuotaError ||
+              parsedFallback.status === 400 ||
+              parsedFallback.status === 503)
+          ) {
+            if (parsedFallback.isQuotaError) {
+              searchGroundingCooldownUntil = Date.now() + 120_000;
+            }
+            try {
+              options?.onToolsBypassed?.();
+              const strippedConfig = cloneConfigForModel(params.config, candidateModel, true);
+              return await client.models.generateContent({
+                ...params,
+                model: candidateModel,
+                ...(strippedConfig ? { config: strippedConfig } : {}),
+              });
+            } catch (strippedErr) {
+              lastError = strippedErr;
+            }
+          }
+
+          if (fbAttempt === 0 && parsedFallback.status === 503) {
+            await sleep(900);
+            continue;
+          }
+          break;
+        }
       }
     }
   }

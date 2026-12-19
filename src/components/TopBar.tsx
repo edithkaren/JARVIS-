@@ -1,14 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
   Bell,
-  Grid3x3,
+  Command,
+  Keyboard,
   LogOut,
+  Mic,
   OctagonAlert,
   Play,
-  ScanLine,
-  Search,
   Settings,
-  UserCircle2,
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
@@ -21,40 +20,34 @@ interface TopBarProps {
   onToggleEmergencyStop: () => void;
   onSignOut: () => void;
   onQuickCommand?: (prompt: string) => Promise<void>;
+  onOpenCommandPalette?: () => void;
+  onOpenShortcuts?: () => void;
 }
 
-const SCREEN_KEYWORDS: Array<{ screen: NavScreen; keywords: string[] }> = [
-  { screen: 'dashboard', keywords: ['dashboard', 'command center', 'home'] },
-  { screen: 'chat', keywords: ['chat', 'conversation', 'message', 'ai chat'] },
-  { screen: 'voice', keywords: ['voice', 'mic', 'speak', 'audio'] },
-  { screen: 'agents', keywords: ['agent', 'agents', 'multi-agent'] },
-  { screen: 'automation', keywords: ['automation', 'workflow', 'workflows', 'cron'] },
-  { screen: 'research', keywords: ['research', 'search web', 'market'] },
-  { screen: 'knowledge', keywords: ['knowledge', 'docs', 'documents'] },
-  { screen: 'integrations', keywords: ['integration', 'integrations', 'gmail', 'calendar', 'workspace'] },
-  { screen: 'tasks', keywords: ['task', 'tasks', 'todo', 'schedule'] },
-  { screen: 'memory', keywords: ['memory', 'memories', 'semantic'] },
-  { screen: 'settings', keywords: ['setting', 'settings', 'wake', 'preferences'] },
+const TOP_NAV_LINKS: Array<{ id: NavScreen; label: string }> = [
+  { id: 'dashboard', label: 'Command Center' },
+  { id: 'world_monitor', label: 'World Radar' },
+  { id: 'tasks', label: 'Tasks' },
+  { id: 'agents', label: 'Agents' },
+  { id: 'voice', label: 'AI Voice' },
 ];
 
 export function TopBar({
   user,
   onToggleEmergencyStop,
   onSignOut,
-  onQuickCommand,
+  onOpenCommandPalette,
+  onOpenShortcuts,
 }: TopBarProps) {
   const activeScreen = useJarvisStore((s) => s.activeScreen);
   const setActiveScreen = useJarvisStore((s) => s.setActiveScreen);
   const emergencyStop = useJarvisStore((s) => s.emergencyStop);
   const wsConnected = useJarvisStore((s) => s.wsConnected);
   const coreState = useJarvisStore((s) => s.coreState);
-  const hudViewMode = useJarvisStore((s) => s.hudViewMode);
-  const setHudViewMode = useJarvisStore((s) => s.setHudViewMode);
   const notifications = useJarvisStore((s) => s.notifications);
   const dismissNotification = useJarvisStore((s) => s.dismissNotification);
 
   const [now, setNow] = useState(() => new Date());
-  const [searchQuery, setSearchQuery] = useState('');
   const [notifOpen, setNotifOpen] = useState(false);
 
   const isSynthActive = coreState === 'speaking';
@@ -66,49 +59,18 @@ export function TopBar({
     return () => window.clearInterval(timer);
   }, []);
 
-  const dateLabel = now.toLocaleDateString('en-US', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-  });
-
   const timeLabel = now.toLocaleTimeString('en-US', {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-    hour12: true,
+    hour12: false,
   });
-
-  const handleSearchSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const raw = searchQuery.trim();
-    if (!raw) return;
-    const lower = raw.toLowerCase();
-
-    const matchedNav = SCREEN_KEYWORDS.find((entry) =>
-      entry.keywords.some((kw) => lower === kw || lower.startsWith(`open ${kw}`)),
-    );
-
-    if (matchedNav) {
-      playStarkCue('nav');
-      setActiveScreen(matchedNav.screen);
-      setSearchQuery('');
-      return;
-    }
-
-    if (onQuickCommand && !emergencyStop) {
-      playStarkCue('activate');
-      setSearchQuery('');
-      void onQuickCommand(raw);
-    }
-  };
 
   const operatorName = user.displayName?.split(' ')[0] || user.email?.split('@')[0] || 'Operator';
 
   return (
     <header
-      className={`relative sticky top-0 z-30 flex flex-wrap items-center justify-between gap-4 px-5 md:px-6 py-3 border-b bg-[#020813]/95 backdrop-blur-sm transition-all ${
+      className={`relative sticky top-0 z-30 flex items-center justify-between gap-6 px-4 md:px-6 py-2.5 border-b bg-[#020712]/92 backdrop-blur-md transition-all ${
         isSynthActive
           ? 'border-cyan-300/80 shadow-[0_6px_28px_-10px_rgba(34,211,238,0.65)]'
           : 'border-cyan-500/20'
@@ -121,33 +83,35 @@ export function TopBar({
         />
       )}
 
-      {/* Zone 1: System Status Readout + Safety Gate */}
-      <div className="flex items-center gap-3 min-w-0">
-        <span className="lg:hidden font-display text-sm font-bold tracking-[0.2em] text-cyan-300 whitespace-nowrap shrink-0">
-          JARVIS
-        </span>
-
-        <div className="hidden sm:flex items-center gap-2.5 px-3 py-1.5 rounded-lg border border-cyan-500/25 bg-[#040D1C]">
-          <span className="text-[11px] uppercase tracking-wider text-slate-400 whitespace-nowrap">
-            System Status
-          </span>
+      {/* Zone 1: Brand Wordmark + Safety Gate */}
+      <div className="flex items-center gap-3 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            playStarkCue('nav');
+            setActiveScreen('dashboard');
+          }}
+          className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0 group"
+        >
           <span
-            className={`text-xs font-mono font-semibold uppercase whitespace-nowrap ${
-              emergencyStop
-                ? 'text-red-400'
-                : wsConnected
-                  ? 'text-emerald-400'
-                  : 'text-amber-300'
-            }`}
+            className="w-8 h-8 rounded-full border border-cyan-400/55 bg-[#031022] flex items-center justify-center shrink-0 shadow-[0_0_14px_rgba(34,211,238,0.28)]"
+            aria-hidden="true"
           >
-            {emergencyStop ? 'Halted' : wsConnected ? 'Optimal' : 'Syncing'}
+            <svg className="w-4 h-4" viewBox="0 0 32 32" fill="none">
+              <circle cx="16" cy="16" r="11" stroke="#22d3ee" strokeWidth="1.4" strokeDasharray="4 2" />
+              <circle cx="16" cy="16" r="6" stroke="#fbbf24" strokeWidth="1.4" />
+              <circle cx="16" cy="16" r="2.5" fill="#67e8f9" />
+            </svg>
           </span>
-        </div>
+          <span className="font-display text-sm md:text-base font-bold tracking-[0.22em] text-cyan-200 group-hover:text-cyan-100 whitespace-nowrap">
+            JARVIS OS
+          </span>
+        </button>
 
         <button
           type="button"
           onClick={onToggleEmergencyStop}
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
             emergencyStop
               ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
               : 'bg-red-500/10 text-red-300 border border-red-500/35 hover:bg-red-500/20'
@@ -155,63 +119,92 @@ export function TopBar({
         >
           {emergencyStop ? (
             <>
-              <Play className="w-3.5 h-3.5" />
+              <Play className="w-3 h-3" />
               Resume
             </>
           ) : (
             <>
-              <OctagonAlert className="w-3.5 h-3.5" />
-              Emergency Stop
+              <OctagonAlert className="w-3 h-3" />
+              <span className="hidden sm:inline">Stop</span>
             </>
           )}
         </button>
       </div>
 
-      {/* Zone 2: Live Date & Glowing Digital Clock */}
-      <div className="hidden xl:flex flex-col items-center justify-center text-center leading-tight">
-        <div className="text-[11px] text-slate-400 tracking-wide">{dateLabel}</div>
-        <div className="font-display text-lg font-bold tracking-wider text-cyan-300 tabular-nums drop-shadow-[0_0_10px_rgba(34,211,238,0.45)]">
-          {timeLabel}
+      {/* Zone 2: Clean Single-Line Primary Window Navigation */}
+      <nav
+        aria-label="Primary OS Windows"
+        className="hidden md:flex items-center gap-6 text-xs font-medium"
+      >
+        {TOP_NAV_LINKS.map((link) => {
+          const active = activeScreen === link.id;
+          return (
+            <button
+              key={link.id}
+              type="button"
+              onClick={() => {
+                playStarkCue('nav');
+                setActiveScreen(link.id);
+              }}
+              className={`relative py-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                active ? 'text-cyan-200' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              {link.label}
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-0 -bottom-2.5 h-[2px] bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)]"
+                />
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Zone 3: Command Palette + Telemetry Clock + Operator Actions */}
+      <div className="flex items-center gap-2 shrink-0">
+        <div className="hidden xl:flex items-center gap-2 text-xs font-mono tabular-nums text-slate-400 pr-2 border-r border-cyan-500/20">
+          <span className={emergencyStop ? 'text-red-400' : wsConnected ? 'text-emerald-400' : 'text-amber-300'}>
+            {emergencyStop ? 'HALT' : wsConnected ? 'SYNC' : 'INIT'}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="text-cyan-300">{timeLabel}</span>
+          <span aria-hidden="true">·</span>
+          <span className="text-slate-300 max-w-[90px] truncate">{operatorName}</span>
         </div>
-      </div>
 
-      {/* Zone 3: Quick Search/Directive + HUD Utilities + Operator */}
-      <div className="flex items-center gap-2.5 shrink-0 ml-auto xl:ml-0">
-        <form onSubmit={handleSearchSubmit} className="hidden md:block relative">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search or run directive..."
-            aria-label="Search modules or run quick directive"
-            className="w-48 lg:w-56 bg-[#030B18] border border-cyan-500/25 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
-          />
-        </form>
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            onClick={() => {
+              playStarkCue('activate');
+              onOpenCommandPalette();
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-400/35 bg-cyan-500/12 text-xs font-medium text-cyan-100 hover:bg-cyan-500/22 transition-colors whitespace-nowrap shrink-0"
+            title="Open Global Command & Voice Palette (Ctrl+K / Cmd+K)"
+          >
+            <Command className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+            <span className="hidden sm:inline">Command</span>
+            <Mic className="w-3 h-3 text-emerald-400 shrink-0" />
+          </button>
+        )}
 
-        <button
-          type="button"
-          onClick={() => {
-            const next = hudViewMode === 'wireframe' ? 'holographic' : 'wireframe';
-            setHudViewMode(next);
-            playStarkCue(next === 'wireframe' ? 'mode_wireframe' : 'mode_holographic');
-          }}
-          title={
-            hudViewMode === 'wireframe'
-              ? 'Switch to Holographic Scanlines'
-              : 'Switch to Wireframe Grid'
-          }
-          aria-label="Toggle HUD display mode"
-          className="p-2 rounded-lg border border-cyan-500/20 bg-[#030B18] text-slate-300 hover:text-cyan-200 hover:border-cyan-400/45 transition-colors"
-        >
-          {hudViewMode === 'wireframe' ? (
-            <ScanLine className="w-4 h-4 text-cyan-300" />
-          ) : (
-            <Grid3x3 className="w-4 h-4 text-cyan-300" />
-          )}
-        </button>
+        {onOpenShortcuts && (
+          <button
+            type="button"
+            onClick={() => {
+              playStarkCue('nav');
+              onOpenShortcuts();
+            }}
+            title="Keyboard Shortcuts (?)"
+            aria-label="Keyboard Shortcuts"
+            className="hidden sm:inline-flex p-1.5 rounded-lg border border-cyan-500/20 bg-[#030B18] text-slate-300 hover:text-cyan-200 hover:border-cyan-400/45 transition-colors"
+          >
+            <Keyboard className="w-4 h-4 text-cyan-300" />
+          </button>
+        )}
 
-        {/* Notifications Popover Trigger */}
         <div className="relative">
           <button
             type="button"
@@ -220,7 +213,7 @@ export function TopBar({
               setNotifOpen((prev) => !prev);
             }}
             aria-label="System notifications"
-            className="relative p-2 rounded-lg border border-cyan-500/20 bg-[#030B18] text-slate-300 hover:text-cyan-200 hover:border-cyan-400/45 transition-colors"
+            className="relative p-1.5 rounded-lg border border-cyan-500/20 bg-[#030B18] text-slate-300 hover:text-cyan-200 hover:border-cyan-400/45 transition-colors"
           >
             <Bell className="w-4 h-4" />
             {notifications.length > 0 && (
@@ -275,7 +268,7 @@ export function TopBar({
             setActiveScreen('settings');
           }}
           aria-label="Open System Settings"
-          className={`p-2 rounded-lg border bg-[#030B18] transition-colors ${
+          className={`p-1.5 rounded-lg border bg-[#030B18] transition-colors ${
             activeScreen === 'settings'
               ? 'border-cyan-400/60 text-cyan-200'
               : 'border-cyan-500/20 text-slate-300 hover:text-cyan-200 hover:border-cyan-400/45'
@@ -284,17 +277,6 @@ export function TopBar({
           <Settings className="w-4 h-4" />
         </button>
 
-        {/* Operator Identity + Sign Out */}
-        <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-cyan-500/20">
-          <UserCircle2 className="w-4 h-4 text-cyan-300 shrink-0" />
-          <div className="leading-tight">
-            <div className="text-xs font-medium text-slate-100 whitespace-nowrap max-w-[110px] truncate">
-              {operatorName}
-            </div>
-            <div className="text-[10px] text-slate-400 whitespace-nowrap">Commander</div>
-          </div>
-        </div>
-
         <button
           type="button"
           onClick={onSignOut}
@@ -302,7 +284,7 @@ export function TopBar({
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-300 border border-slate-800 rounded-lg hover:bg-slate-800/70 transition-colors whitespace-nowrap shrink-0"
         >
           <LogOut className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">Sign Out</span>
+          <span className="hidden lg:inline">Sign Out</span>
         </button>
       </div>
     </header>

@@ -499,23 +499,47 @@ ${workspaceBlock}`;
   contents.push({ role: 'user', parts: currentParts });
 
   const tools: Array<Record<string, unknown>> = [];
-  if (classification.needsWebSearch || agent.id === 'research' || agent.id === 'marketing') {
+  if (classification.needsWebSearch || agent.id === 'research') {
     tools.push({ googleSearch: {} });
   }
   if (safeUrls.length > 0) {
     tools.push({ urlContext: {} });
   }
 
-  const response = await generateContentResilient({
-    model: MODELS.INTELLIGENCE,
-    contents,
-    config: {
-      systemInstruction,
-      ...(tools.length > 0 ? { tools } : {}),
+  let searchToolsBypassed = false;
+  const response = await generateContentResilient(
+    {
+      model: MODELS.INTELLIGENCE,
+      contents,
+      config: {
+        systemInstruction,
+        ...(tools.length > 0 ? { tools } : {}),
+      },
     },
-  });
+    {
+      onToolsBypassed: () => {
+        searchToolsBypassed = true;
+      },
+    },
+  );
 
-  const reply = (response.text ?? 'I completed processing your request, though no textual summary was returned.').trim();
+  let rawReply = (response.text ?? '').trim();
+  if (!rawReply) {
+    searchToolsBypassed = true;
+    const textOnlyResponse = await generateContentResilient({
+      model: MODELS.LITE,
+      contents,
+      config: { systemInstruction },
+    });
+    rawReply = (
+      textOnlyResponse.text ??
+      'I completed processing your request, though no textual summary was returned.'
+    ).trim();
+  }
+  const reply =
+    searchToolsBypassed && (classification.needsWebSearch || agent.id === 'research')
+      ? `${rawReply}\n\n_Note: Live web search grounding is temporarily rate-limited on the current API quota, so this response is synthesized without live web search citations._`
+      : rawReply;
 
   const groundingChunks =
     response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
@@ -593,16 +617,24 @@ export async function runResearchQuery(
       ? `\n\nInclude detailed analysis of these verified URLs:\n${validUrls.join('\n')}`
       : '';
 
-  const response = await generateContentResilient({
-    model: MODELS.INTELLIGENCE,
-    contents: `Conduct a ${depth} research investigation on:\n${topic}${urlPrompt}\n\nStructure the output clearly with:\n1. Executive Summary\n2. Key Findings (separating Verified Data vs. Analytical Inference)\n3. Strategic Implications\n4. Recommended Next Actions`,
-    config: {
-      systemInstruction:
-        'You are the JARVIS Research Agent. Ground every factual claim in live search or URL context results. Cite evidence accurately without inventing metrics.',
-      tools,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
+  let searchToolsBypassed = false;
+  const response = await generateContentResilient(
+    {
+      model: MODELS.INTELLIGENCE,
+      contents: `Conduct a ${depth} research investigation on:\n${topic}${urlPrompt}\n\nStructure the output clearly with:\n1. Executive Summary\n2. Key Findings (separating Verified Data vs. Analytical Inference)\n3. Strategic Implications\n4. Recommended Next Actions`,
+      config: {
+        systemInstruction:
+          'You are the JARVIS Research Agent. Ground every factual claim in live search or URL context results. Cite evidence accurately without inventing metrics.',
+        tools,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
+      },
     },
-  });
+    {
+      onToolsBypassed: () => {
+        searchToolsBypassed = true;
+      },
+    },
+  );
 
   const groundingChunks =
     response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
@@ -616,8 +648,13 @@ export async function runResearchQuery(
     }
   }
 
+  const rawReport = (response.text ?? '').trim();
+  const reportMarkdown = searchToolsBypassed
+    ? `> **Grounding Notice:** Live Google Search grounding is temporarily rate-limited on the current API quota. Findings below reflect analytical synthesis without live search citations.\n\n${rawReport}`
+    : rawReport;
+
   return {
-    reportMarkdown: (response.text ?? '').trim(),
+    reportMarkdown,
     sources,
     durationMs: Date.now() - start,
   };

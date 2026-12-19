@@ -22,6 +22,7 @@ import {
   updateTaskRecord,
 } from '../lib/firestoreService';
 import { playStarkCue } from '../lib/starkSound';
+import { getSubtaskStats } from '../lib/taskTree';
 import { AGENT_CATALOG } from '../server/agents';
 import { useJarvisStore } from '../store/useJarvisStore';
 import type {
@@ -671,6 +672,15 @@ export function LiveFeedWindow({
                                 <>
                                   <span aria-hidden="true">·</span>
                                   <span>Due {task.dueAt}</span>
+                                </>
+                              )}
+                              {task.subtasks && task.subtasks.length > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-cyan-300">
+                                    {getSubtaskStats(task.subtasks).completed}/
+                                    {getSubtaskStats(task.subtasks).total} steps
+                                  </span>
                                 </>
                               )}
                               <span aria-hidden="true">·</span>

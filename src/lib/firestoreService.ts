@@ -17,6 +17,7 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { auth, db } from './firebase';
+import { sanitizeSubtasks } from './taskTree';
 import type {
   AgentRunRecord,
   AgentSequenceRecord,
@@ -28,7 +29,9 @@ import type {
   KnowledgeDocRecord,
   MemoryLayer,
   MemoryRecord,
+  TaskRecurrence,
   TaskRecord,
+  TaskSubtask,
   UserProfileRecord,
 } from '../types/jarvis';
 
@@ -136,10 +139,34 @@ export async function updateUserPreferences(
 ): Promise<void> {
   const path = `users/${uid}`;
   try {
-    await updateDoc(doc(db, 'users', uid), {
-      ...updates,
+    const nextUpdates: Record<string, unknown> = {
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (updates.displayName !== undefined) {
+      nextUpdates.displayName = updates.displayName.slice(0, 120);
+    }
+    if (updates.voiceEnabled !== undefined) {
+      nextUpdates.voiceEnabled = Boolean(updates.voiceEnabled);
+    }
+    if (updates.preferredVoice !== undefined) {
+      nextUpdates.preferredVoice = updates.preferredVoice;
+    }
+    if (typeof updates.voicePitch === 'number' && Number.isFinite(updates.voicePitch)) {
+      nextUpdates.voicePitch = Math.max(-6, Math.min(6, updates.voicePitch));
+    }
+    if (typeof updates.voiceSpeed === 'number' && Number.isFinite(updates.voiceSpeed)) {
+      nextUpdates.voiceSpeed = Math.max(0.75, Math.min(1.5, updates.voiceSpeed));
+    }
+    if (updates.wakePhrases !== undefined) {
+      nextUpdates.wakePhrases = updates.wakePhrases
+        .map((p) => p.trim())
+        .filter((p) => p.length >= 2 && p.length <= 64)
+        .slice(0, 8);
+    }
+    if (updates.emergencyStop !== undefined) {
+      nextUpdates.emergencyStop = Boolean(updates.emergencyStop);
+    }
+    await updateDoc(doc(db, 'users', uid), nextUpdates);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -193,10 +220,22 @@ export async function updateConversationMeta(
 ): Promise<void> {
   const path = `conversations/${conversationId}`;
   try {
-    await updateDoc(doc(db, 'conversations', conversationId), {
-      ...updates,
+    const nextUpdates: Record<string, unknown> = {
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (typeof updates.title === 'string') {
+      const cleanTitle = updates.title.trim().slice(0, 160);
+      if (cleanTitle.length > 0) {
+        nextUpdates.title = cleanTitle;
+      }
+    }
+    if (typeof updates.activeAgentId === 'string') {
+      nextUpdates.activeAgentId = updates.activeAgentId.slice(0, 64);
+    }
+    if (typeof updates.lastMessagePreview === 'string') {
+      nextUpdates.lastMessagePreview = updates.lastMessagePreview.slice(0, 300);
+    }
+    await updateDoc(doc(db, 'conversations', conversationId), nextUpdates);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -328,13 +367,19 @@ export async function createTaskRecord(input: {
   priority: 'low' | 'medium' | 'high' | 'critical';
   dueAt: string;
   agentId: string;
+  subtasks?: TaskSubtask[];
+  recurrence?: TaskRecurrence;
+  order?: number;
 }): Promise<string> {
   const uid = getUid();
   const path = 'tasks';
   try {
-    const ref = await addDoc(collection(db, path), {
+    const sanitizedSubtasks = Array.isArray(input.subtasks)
+      ? sanitizeSubtasks(input.subtasks)
+      : [];
+    const payload: Record<string, unknown> = {
       ownerId: uid,
-      title: input.title.slice(0, 200),
+      title: input.title.trim().slice(0, 200) || 'Untitled Task',
       description: input.description.slice(0, 2000),
       status: 'todo',
       priority: input.priority,
@@ -342,7 +387,17 @@ export async function createTaskRecord(input: {
       agentId: input.agentId.slice(0, 64),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (sanitizedSubtasks.length > 0) {
+      payload.subtasks = sanitizedSubtasks;
+    }
+    if (input.recurrence && input.recurrence !== 'none') {
+      payload.recurrence = input.recurrence;
+    }
+    if (typeof input.order === 'number' && Number.isFinite(input.order) && input.order >= 0) {
+      payload.order = Math.min(1_000_000, Math.round(input.order));
+    }
+    const ref = await addDoc(collection(db, path), payload);
     return ref.id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -351,14 +406,41 @@ export async function createTaskRecord(input: {
 
 export async function updateTaskRecord(
   id: string,
-  updates: Partial<Pick<TaskRecord, 'title' | 'description' | 'status' | 'priority' | 'dueAt' | 'agentId'>>,
+  updates: Partial<Pick<TaskRecord, 'title' | 'description' | 'status' | 'priority' | 'dueAt' | 'agentId' | 'subtasks' | 'recurrence' | 'order'>>,
 ): Promise<void> {
   const path = `tasks/${id}`;
   try {
-    await updateDoc(doc(db, 'tasks', id), {
-      ...updates,
+    const nextUpdates: Record<string, unknown> = {
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (updates.title !== undefined) {
+      nextUpdates.title = updates.title.trim().slice(0, 200) || 'Untitled Task';
+    }
+    if (updates.description !== undefined) {
+      nextUpdates.description = updates.description.slice(0, 2000);
+    }
+    if (updates.status !== undefined) {
+      nextUpdates.status = updates.status;
+    }
+    if (updates.priority !== undefined) {
+      nextUpdates.priority = updates.priority;
+    }
+    if (updates.dueAt !== undefined) {
+      nextUpdates.dueAt = updates.dueAt.slice(0, 64);
+    }
+    if (updates.agentId !== undefined) {
+      nextUpdates.agentId = updates.agentId.slice(0, 64);
+    }
+    if (updates.subtasks !== undefined) {
+      nextUpdates.subtasks = sanitizeSubtasks(updates.subtasks);
+    }
+    if (updates.recurrence !== undefined) {
+      nextUpdates.recurrence = updates.recurrence;
+    }
+    if (typeof updates.order === 'number' && Number.isFinite(updates.order)) {
+      nextUpdates.order = Math.max(0, Math.min(1_000_000, Math.round(updates.order)));
+    }
+    await updateDoc(doc(db, 'tasks', id), nextUpdates);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -394,12 +476,20 @@ export function subscribeAutomations(
   );
 }
 
+export function generateWebhookSecret(): string {
+  const partA = Date.now().toString(36);
+  const partB = Math.random().toString(36).slice(2, 10);
+  const partC = Math.random().toString(36).slice(2, 10);
+  return `whsec_${partA}_${partB}${partC}`;
+}
+
 export async function createAutomationRecord(input: {
   name: string;
   triggerType: 'schedule' | 'webhook' | 'manual';
   scheduleExpr: string;
   targetAgent: string;
   actionPrompt: string;
+  enabled?: boolean;
 }): Promise<string> {
   const uid = getUid();
   const path = 'automations';
@@ -411,9 +501,11 @@ export async function createAutomationRecord(input: {
       scheduleExpr: input.scheduleExpr.slice(0, 64),
       targetAgent: input.targetAgent.slice(0, 64),
       actionPrompt: input.actionPrompt.slice(0, 4000),
-      enabled: true,
+      enabled: input.enabled !== false,
       lastOutput: 'Awaiting first execution',
       status: 'idle',
+      webhookSecret: generateWebhookSecret(),
+      runCount: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -425,14 +517,38 @@ export async function createAutomationRecord(input: {
 
 export async function updateAutomationRecord(
   id: string,
-  updates: Partial<Pick<AutomationRecord, 'enabled' | 'lastOutput' | 'status' | 'name' | 'actionPrompt' | 'scheduleExpr'>>,
+  updates: Partial<
+    Pick<
+      AutomationRecord,
+      | 'enabled'
+      | 'lastOutput'
+      | 'status'
+      | 'name'
+      | 'actionPrompt'
+      | 'scheduleExpr'
+      | 'webhookSecret'
+      | 'lastRunAt'
+      | 'runCount'
+    >
+  >,
 ): Promise<void> {
   const path = `automations/${id}`;
   try {
-    await updateDoc(doc(db, 'automations', id), {
-      ...updates,
+    const nextUpdates: Record<string, unknown> = {
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (updates.enabled !== undefined) nextUpdates.enabled = Boolean(updates.enabled);
+    if (updates.lastOutput !== undefined) nextUpdates.lastOutput = updates.lastOutput.slice(0, 8000);
+    if (updates.status !== undefined) nextUpdates.status = updates.status;
+    if (updates.name !== undefined) nextUpdates.name = updates.name.slice(0, 120);
+    if (updates.actionPrompt !== undefined) nextUpdates.actionPrompt = updates.actionPrompt.slice(0, 4000);
+    if (updates.scheduleExpr !== undefined) nextUpdates.scheduleExpr = updates.scheduleExpr.slice(0, 64);
+    if (updates.webhookSecret !== undefined) nextUpdates.webhookSecret = updates.webhookSecret.slice(0, 128);
+    if (updates.lastRunAt !== undefined) nextUpdates.lastRunAt = updates.lastRunAt.slice(0, 64);
+    if (typeof updates.runCount === 'number' && Number.isFinite(updates.runCount)) {
+      nextUpdates.runCount = Math.max(0, Math.round(updates.runCount));
+    }
+    await updateDoc(doc(db, 'automations', id), nextUpdates);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

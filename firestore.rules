@@ -88,9 +88,21 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidTaskSubtask(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'parentId', 'title', 'completed'])
+        && item.keys().hasOnly(['id', 'parentId', 'title', 'completed', 'agentId', 'lastOutput'])
+        && isValidId(item.id)
+        && (item.parentId == null || isValidId(item.parentId))
+        && item.title is string && item.title.size() >= 1 && item.title.size() <= 200
+        && item.completed is bool
+        && (!('agentId' in item) || (item.agentId is string && item.agentId.size() <= 64))
+        && (!('lastOutput' in item) || (item.lastOutput is string && item.lastOutput.size() <= 1000));
+    }
+
     function isValidTaskItem(data) {
       return data.keys().hasAll(['ownerId', 'title', 'description', 'status', 'priority', 'dueAt', 'agentId', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'title', 'description', 'status', 'priority', 'dueAt', 'agentId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'description', 'status', 'priority', 'dueAt', 'agentId', 'subtasks', 'recurrence', 'order', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
@@ -99,13 +111,16 @@ service cloud.firestore {
         && data.priority in ['low', 'medium', 'high', 'critical']
         && data.dueAt is string && data.dueAt.size() <= 64
         && data.agentId is string && data.agentId.size() <= 64
+        && (!('subtasks' in data) || (data.subtasks is list && data.subtasks.size() <= 40 && (data.subtasks.size() == 0 || isValidTaskSubtask(data.subtasks[0]))))
+        && (!('recurrence' in data) || data.recurrence in ['none', 'daily', 'weekly', 'weekdays', 'monthly'])
+        && (!('order' in data) || (data.order is number && data.order >= 0 && data.order <= 1000000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidAutomation(data) {
       return data.keys().hasAll(['ownerId', 'name', 'triggerType', 'scheduleExpr', 'targetAgent', 'actionPrompt', 'enabled', 'lastOutput', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'name', 'triggerType', 'scheduleExpr', 'targetAgent', 'actionPrompt', 'enabled', 'lastOutput', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'triggerType', 'scheduleExpr', 'targetAgent', 'actionPrompt', 'enabled', 'lastOutput', 'status', 'webhookSecret', 'lastRunAt', 'runCount', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
@@ -116,6 +131,9 @@ service cloud.firestore {
         && data.enabled is bool
         && data.lastOutput is string && data.lastOutput.size() <= 8000
         && data.status in ['idle', 'running', 'succeeded', 'failed']
+        && (!('webhookSecret' in data) || (isValidId(data.webhookSecret)))
+        && (!('lastRunAt' in data) || (data.lastRunAt is string && data.lastRunAt.size() <= 64))
+        && (!('runCount' in data) || (data.runCount is number && data.runCount >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -263,8 +281,9 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (existing().status in ['todo', 'in_progress'] && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'status', 'priority', 'dueAt', 'agentId', 'updatedAt']))
-          || (existing().status in ['completed', 'cancelled'] && incoming().status == 'todo' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          (existing().status in ['todo', 'in_progress'] && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'status', 'priority', 'dueAt', 'agentId', 'subtasks', 'recurrence', 'order', 'updatedAt']))
+          || (existing().status in ['completed', 'cancelled'] && incoming().status == 'todo' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'subtasks', 'dueAt', 'order', 'updatedAt']))
+          || (existing().status in ['completed', 'cancelled'] && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['order', 'updatedAt']))
         );
       allow delete: if isValidId(taskId) && isVerified() && existing().ownerId == request.auth.uid;
     }
@@ -283,7 +302,7 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'triggerType', 'scheduleExpr', 'targetAgent', 'actionPrompt', 'enabled', 'lastOutput', 'status', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'triggerType', 'scheduleExpr', 'targetAgent', 'actionPrompt', 'enabled', 'lastOutput', 'status', 'webhookSecret', 'lastRunAt', 'runCount', 'updatedAt']);
       allow delete: if isValidId(automationId) && isVerified() && existing().ownerId == request.auth.uid;
     }
 

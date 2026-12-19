@@ -2,11 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { ConfirmationModal } from './components/ConfirmationModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { HudModeToolbar } from './components/HudModeToolbar';
+import { GlobalCommandPalette } from './components/GlobalCommandPalette';
 import { JarvisCore3D } from './components/JarvisCore3D';
+import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
 import { LiveFeedWindow } from './components/LiveFeedWindow';
+import { LiveTelemetryTickerBar } from './components/LiveTelemetryTickerBar';
 import { QuickActionWorkflowDrawer } from './components/QuickActionWorkflowDrawer';
-import { Sidebar } from './components/Sidebar';
+import { SpatialDock } from './components/SpatialDock';
 import { StarkHudOverlay } from './components/StarkHudOverlay';
 import { TopBar } from './components/TopBar';
 import { AgentsView } from './components/views/AgentsView';
@@ -20,6 +22,7 @@ import { ResearchView } from './components/views/ResearchView';
 import { SettingsView } from './components/views/SettingsView';
 import { TasksView } from './components/views/TasksView';
 import { VoiceView } from './components/views/VoiceView';
+import { WorldMonitorView } from './components/views/WorldMonitorView';
 import { authedFetch, connectJarvisWebSocket } from './lib/apiClient';
 import {
   authorizeWorkspaceScopes,
@@ -46,6 +49,7 @@ import {
   subscribeMemories,
   subscribeMessages,
   subscribeTasks,
+  updateAutomationRecord,
   updateConversationMeta,
   updateTaskRecord,
   updateUserPreferences,
@@ -77,19 +81,47 @@ import type {
 } from './types/jarvis';
 
 const MOBILE_SCREENS: Array<{ id: NavScreen; label: string }> = [
-  { id: 'dashboard', label: 'Dashboard' },
-  { id: 'live_feed', label: 'Live Feed' },
-  { id: 'chat', label: 'Chat' },
-  { id: 'voice', label: 'Voice' },
+  { id: 'dashboard', label: 'Center Core' },
+  { id: 'world_monitor', label: 'World Radar' },
+  { id: 'voice', label: 'AI Voice' },
+  { id: 'tasks', label: 'Tasks' },
   { id: 'agents', label: 'Agents' },
   { id: 'automation', label: 'Automation' },
+  { id: 'live_feed', label: 'Live Feed' },
+  { id: 'chat', label: 'Chat' },
   { id: 'research', label: 'Research' },
   { id: 'knowledge', label: 'Knowledge' },
-  { id: 'integrations', label: 'Integrations' },
-  { id: 'tasks', label: 'Tasks' },
+  { id: 'integrations', label: 'Workspace' },
   { id: 'memory', label: 'Memory' },
   { id: 'settings', label: 'Settings' },
 ];
+
+const ALT_SHORTCUT_SCREENS: Record<string, NavScreen> = {
+  '1': 'dashboard',
+  '2': 'world_monitor',
+  '3': 'voice',
+  '4': 'tasks',
+  '5': 'agents',
+  '6': 'automation',
+  '7': 'research',
+  '8': 'memory',
+  '9': 'chat',
+  '0': 'live_feed',
+};
+
+interface AutomationRunSyncItem {
+  runId: string;
+  automationId: string;
+  automationName: string;
+  agentId: string;
+  agentName: string;
+  triggerSource: 'cron' | 'webhook' | 'manual';
+  status: 'succeeded' | 'failed';
+  output: string;
+  durationMs: number;
+  executedAt: string;
+  syncedToFirestore?: boolean;
+}
 
 function JarvisShell() {
   const activeScreen = useJarvisStore((s) => s.activeScreen);
@@ -129,10 +161,62 @@ function JarvisShell() {
   const [agentSequences, setAgentSequences] = useState<AgentSequenceRecord[]>([]);
   const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDocRecord[]>([]);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const wakeDetectorRef = useRef<DoubleClapWakeDetector | null>(null);
   const wakeGreetingAudioRef = useRef<VoiceAudioController | null>(null);
+  const automationsRef = useRef<AutomationRecord[]>([]);
+  const syncedRunIdsRef = useRef<Set<string>>(new Set());
+
+  const reconcileAutomationRuns = useCallback(
+    async (runs: AutomationRunSyncItem[]) => {
+      const pending = runs.filter(
+        (r) =>
+          r.runId &&
+          !r.syncedToFirestore &&
+          !syncedRunIdsRef.current.has(r.runId),
+      );
+      if (pending.length === 0) return;
+
+      const ackIds: string[] = [];
+      for (const run of pending) {
+        syncedRunIdsRef.current.add(run.runId);
+        ackIds.push(run.runId);
+        const matched = automationsRef.current.find((a) => a.id === run.automationId);
+        try {
+          if (matched) {
+            await updateAutomationRecord(matched.id, {
+              status: run.status === 'succeeded' ? 'succeeded' : 'failed',
+              lastOutput: run.output,
+              lastRunAt: run.executedAt,
+              runCount: (matched.runCount ?? 0) + 1,
+            });
+          }
+          await logAgentRun({
+            agentId: run.agentId || matched?.targetAgent || 'automation',
+            agentName: run.agentName || 'Automation Agent',
+            intent: `${run.triggerSource.toUpperCase()}: ${run.automationName}`,
+            status: run.status === 'succeeded' ? 'completed' : 'failed',
+            inputSummary: matched?.actionPrompt || run.automationName,
+            outputSummary: run.output,
+            durationMs: run.durationMs || 0,
+          });
+        } catch {
+          // Non-fatal Firestore sync failure
+        }
+      }
+
+      if (ackIds.length > 0) {
+        await authedFetch('/api/automations/runs/ack', {
+          method: 'POST',
+          body: JSON.stringify({ runIds: ackIds }),
+        }).catch(() => undefined);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     const unsub = subscribeAuth((u, hasToken) => {
@@ -200,6 +284,17 @@ function JarvisShell() {
           message: String(evt.intent || ''),
           level: 'info',
         });
+      } else if (evt.type === 'AUTOMATION_EXECUTED') {
+        const runEvt = evt as unknown as AutomationRunSyncItem;
+        pushNotification({
+          title: `${runEvt.automationName} (${runEvt.triggerSource})`,
+          message:
+            runEvt.status === 'succeeded'
+              ? runEvt.output.slice(0, 140)
+              : `Failed: ${runEvt.output.slice(0, 120)}`,
+          level: runEvt.status === 'succeeded' ? 'success' : 'error',
+        });
+        void reconcileAutomationRuns([runEvt]);
       }
     }).then((ws) => {
       if (cancelled) {
@@ -228,11 +323,91 @@ function JarvisShell() {
   }, [
     user,
     pushNotification,
+    reconcileAutomationRuns,
     setActiveConversationId,
     setCustomWakePhrases,
     setEmergencyStop,
     setWsConnected,
   ]);
+
+  // Keep server cron & webhook scheduler synchronized with user automations
+  useEffect(() => {
+    automationsRef.current = automations;
+    if (!user) return;
+    void authedFetch('/api/automations/sync', {
+      method: 'POST',
+      body: JSON.stringify({
+        automations: automations.map((a) => ({
+          id: a.id,
+          name: a.name,
+          triggerType: a.triggerType,
+          scheduleExpr: a.scheduleExpr,
+          targetAgent: a.targetAgent,
+          actionPrompt: a.actionPrompt,
+          enabled: a.enabled,
+          webhookSecret: a.webhookSecret,
+          runCount: a.runCount ?? 0,
+        })),
+      }),
+    }).catch(() => undefined);
+  }, [user, automations]);
+
+  // Reconcile any unsynced background cron/webhook executions when user connects
+  useEffect(() => {
+    if (!user) return;
+    void authedFetch<{ runs: AutomationRunSyncItem[] }>('/api/automations/runs')
+      .then((res) => reconcileAutomationRuns(res.runs || []))
+      .catch(() => undefined);
+  }, [user, reconcileAutomationRuns]);
+
+  // Global keyboard shortcuts (Cmd/Ctrl+K, ?, Alt+1..9)
+  useEffect(() => {
+    if (!user) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        playStarkCue('activate');
+        setShortcutsOpen(false);
+        setCommandPaletteOpen((prev) => !prev);
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (commandPaletteOpen || shortcutsOpen) {
+          setCommandPaletteOpen(false);
+          setShortcutsOpen(false);
+        }
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (e.altKey && !e.ctrlKey && !e.metaKey && ALT_SHORTCUT_SCREENS[e.key]) {
+        e.preventDefault();
+        playStarkCue('nav');
+        setCommandPaletteOpen(false);
+        setShortcutsOpen(false);
+        setActiveScreen(ALT_SHORTCUT_SCREENS[e.key]);
+        return;
+      }
+
+      if (!isEditable && !e.metaKey && !e.ctrlKey && !e.altKey && e.key === '?') {
+        e.preventDefault();
+        playStarkCue('nav');
+        setCommandPaletteOpen(false);
+        setShortcutsOpen((prev) => !prev);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [user, commandPaletteOpen, shortcutsOpen, setActiveScreen]);
 
   // Subscribe to messages of active conversation
   useEffect(() => {
@@ -648,8 +823,9 @@ function JarvisShell() {
         await updateConversationMeta(convId, {
           activeAgentId: result.agentId,
           lastMessagePreview: result.reply.slice(0, 200),
-          title:
-            messages.length === 0 ? displayPrompt.slice(0, 80) : undefined,
+          ...(messages.length === 0 && displayPrompt.trim()
+            ? { title: displayPrompt.trim().slice(0, 80) }
+            : {}),
         });
 
         await logAgentRun({
@@ -929,14 +1105,13 @@ function JarvisShell() {
         className="relative min-h-screen jarvis-hud-backdrop text-slate-100 flex items-center justify-center p-6"
       >
         <StarkHudOverlay />
-        <HudModeToolbar className="fixed top-2 right-0" />
-        <div className="relative z-10 max-w-4xl w-full grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-          <div className="lg:col-span-6">
-            <JarvisCore3D state="idle" />
+        <div className="relative z-10 max-w-xl w-full flex flex-col items-center gap-6">
+          <div className="w-full max-w-sm">
+            <JarvisCore3D state="idle" compact />
           </div>
 
-          <div className="lg:col-span-6 hud-panel rounded-xl p-7 space-y-6">
-            <div className="space-y-2">
+          <div className="w-full hud-panel rounded-xl p-7 space-y-6">
+            <div className="space-y-2 text-center">
               <div className="text-xs font-medium text-amber-300/90">
                 Autonomous Personal Intelligence Operating System
               </div>
@@ -1024,15 +1199,9 @@ function JarvisShell() {
     <div
       data-hud-mode={hudViewMode}
       data-hud-neon={hudNeonPulse ? 'high' : 'standard'}
-      className="relative min-h-screen jarvis-hud-backdrop text-slate-100 flex"
+      className="relative min-h-screen jarvis-hud-backdrop text-slate-100 flex flex-col"
     >
       <StarkHudOverlay />
-      <Sidebar
-        openTasksCount={openTasksCount}
-        conversationsCount={conversations.length}
-        knowledgeCount={knowledgeDocs.length}
-        memoriesCount={memories.length}
-      />
 
       <div className="relative z-10 flex-1 flex flex-col min-w-0">
         <TopBar
@@ -1040,6 +1209,8 @@ function JarvisShell() {
           onToggleEmergencyStop={handleToggleEmergencyStop}
           onSignOut={() => void handleSignOut()}
           onQuickCommand={handleQuickDashboardCommand}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
         />
 
         {/* Mobile / Tablet Navigation Strip */}
@@ -1063,10 +1234,7 @@ function JarvisShell() {
           ))}
         </div>
 
-        {/* Floating Top HUD Mode Switcher */}
-        <HudModeToolbar />
-
-        <main className="flex-1 px-4 pb-5 md:px-5 md:pb-6 pt-2.5 max-w-[1600px] w-full mx-auto">
+        <main className="flex-1 px-4 pb-8 md:px-6 md:pb-6 pt-3 max-w-[1640px] w-full mx-auto">
           <div key={activeScreen} className="hud-screen-enter">
           {activeScreen === 'dashboard' && (
             <DashboardView
@@ -1082,6 +1250,13 @@ function JarvisShell() {
                 })
               }
               onConnectWorkspace={handleConnectWorkspace}
+            />
+          )}
+
+          {activeScreen === 'world_monitor' && (
+            <WorldMonitorView
+              onMinimizeWindow={() => setActiveScreen('dashboard')}
+              onScanRegionIntel={handleQuickDashboardCommand}
             />
           )}
 
@@ -1133,7 +1308,14 @@ function JarvisShell() {
             />
           )}
 
-          {activeScreen === 'tasks' && <TasksView tasks={tasks} />}
+          {activeScreen === 'tasks' && (
+            <TasksView
+              tasks={tasks}
+              preferredVoice={preferredVoice}
+              voicePitch={voicePitch}
+              voiceSpeed={voiceSpeed}
+            />
+          )}
 
           {activeScreen === 'memory' && <MemoryView memories={memories} />}
 
@@ -1149,6 +1331,18 @@ function JarvisShell() {
           )}
           </div>
         </main>
+
+        <SpatialDock
+          openTasksCount={openTasksCount}
+          conversationsCount={conversations.length}
+          knowledgeCount={knowledgeDocs.length}
+          memoriesCount={memories.length}
+        />
+
+        <LiveTelemetryTickerBar
+          memoriesCount={memories.length}
+          onInspectScreen={setActiveScreen}
+        />
       </div>
 
       <ConfirmationModal
@@ -1166,6 +1360,43 @@ function JarvisShell() {
           onOpenAutomationStudio={() => setActiveScreen('automation')}
         />
       )}
+
+      <GlobalCommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        automations={automations}
+        onCreateTask={async (taskTitle, taskPriority) => {
+          await createTaskRecord({
+            title: taskTitle,
+            description: 'Created via Global Command Bar',
+            priority: taskPriority,
+            dueAt: '',
+            agentId: 'personal_assistant',
+          });
+        }}
+        onRunWorkflow={async (wf) => {
+          if (emergencyStop) return;
+          try {
+            await authedFetch(`/api/automations/${wf.id}/trigger`, {
+              method: 'POST',
+            });
+            setActiveScreen('automation');
+          } catch (err) {
+            pushNotification({
+              title: 'Workflow execution failed',
+              message: err instanceof Error ? err.message : 'Unable to trigger workflow',
+              level: 'error',
+            });
+          }
+        }}
+        onQuickPrompt={handleQuickDashboardCommand}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+      />
+
+      <KeyboardShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
     </div>
   );
 }

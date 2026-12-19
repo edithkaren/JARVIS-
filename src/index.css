@@ -394,6 +394,20 @@
   animation: hudTileCyanGoldPulse 3.6s ease-in-out infinite;
 }
 
+@keyframes liveTelemetryMarquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.live-telemetry-marquee {
+  animation: liveTelemetryMarquee 36s linear infinite;
+  will-change: transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .retinal-laser-sweep,
   .hud-mode-scan-down,
@@ -408,7 +422,8 @@
   .hud-dashboard-active .hud-panel,
   .hud-dashboard-active .hud-panel::before,
   .hud-dashboard-active .hud-panel::after,
-  .hud-dashboard-active .hud-tile-active {
+  .hud-dashboard-active .hud-tile-active,
+  .live-telemetry-marquee {
     animation: none !important;
   }
 }
@@ -464,23 +479,6 @@
 .hud-tile:hover {
   border-color: rgba(34, 211, 238, 0.4);
   background: linear-gradient(180deg, rgba(10, 24, 46, 0.88) 0%, rgba(5, 13, 27, 0.96) 100%);
-}
-
-/* Glowing bottom Talk-to-JARVIS launcher capsule */
-.jarvis-talk-dock {
-  background: radial-gradient(ellipse at center, rgba(14, 165, 233, 0.24) 0%, rgba(4, 13, 28, 0.96) 72%);
-  border: 1px solid rgba(34, 211, 238, 0.55);
-  box-shadow:
-    0 0 28px -6px rgba(34, 211, 238, 0.48),
-    inset 0 0 18px rgba(34, 211, 238, 0.18);
-  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
-}
-
-.jarvis-talk-dock:hover {
-  border-color: rgba(103, 232, 249, 0.85);
-  box-shadow:
-    0 0 34px -4px rgba(34, 211, 238, 0.65),
-    inset 0 0 22px rgba(34, 211, 238, 0.28);
 }
 
 /* Wireframe Grid view mode overrides */

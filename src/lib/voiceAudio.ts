@@ -66,16 +66,82 @@ export function formatSpeedLabel(speed: number): string {
   return `${s.toFixed(2)}x · ${descriptor}`;
 }
 
+export interface SpeechSynthesisPlaybackState {
+  active: boolean;
+  isPlaying: boolean;
+  isPaused: boolean;
+  currentTime: number;
+  duration: number;
+  progress: number;
+  playbackRate: number;
+}
+
 export interface VoiceAudioController {
   play: () => Promise<void>;
+  pause: () => void;
+  resume: () => Promise<void>;
+  togglePlayPause: () => Promise<void>;
+  seek: (seconds: number) => void;
+  setPlaybackRate: (rate: number) => void;
   stop: () => void;
+  getAnalyser: () => AnalyserNode | null;
+  getSnapshot: () => SpeechSynthesisPlaybackState;
 }
 
 export interface VoiceAudioCallbacks {
   onEnded?: () => void;
   onError?: () => void;
   onAnalyserReady?: (analyser: AnalyserNode) => void;
+  onProgress?: (state: SpeechSynthesisPlaybackState) => void;
   audioContext?: AudioContext | null;
+}
+
+const IDLE_PLAYBACK_STATE: SpeechSynthesisPlaybackState = {
+  active: false,
+  isPlaying: false,
+  isPaused: false,
+  currentTime: 0,
+  duration: 0,
+  progress: 0,
+  playbackRate: DEFAULT_VOICE_SPEED,
+};
+
+let activeController: VoiceAudioController | null = null;
+let activeAnalyserRef: AnalyserNode | null = null;
+let latestPlaybackState: SpeechSynthesisPlaybackState = { ...IDLE_PLAYBACK_STATE };
+
+type PlaybackListener = (
+  state: SpeechSynthesisPlaybackState,
+  controller: VoiceAudioController | null,
+  analyser: AnalyserNode | null,
+) => void;
+
+const playbackListeners = new Set<PlaybackListener>();
+
+function notifyPlaybackListeners() {
+  for (const listener of playbackListeners) {
+    listener(latestPlaybackState, activeController, activeAnalyserRef);
+  }
+}
+
+export function getActiveSpeechController(): VoiceAudioController | null {
+  return activeController;
+}
+
+export function getActiveSpeechAnalyser(): AnalyserNode | null {
+  return activeAnalyserRef;
+}
+
+export function getActiveSpeechPlaybackState(): SpeechSynthesisPlaybackState {
+  return latestPlaybackState;
+}
+
+export function subscribeSpeechPlayback(listener: PlaybackListener): () => void {
+  playbackListeners.add(listener);
+  listener(latestPlaybackState, activeController, activeAnalyserRef);
+  return () => {
+    playbackListeners.delete(listener);
+  };
 }
 
 export function createVoiceAudioController(
@@ -84,7 +150,7 @@ export function createVoiceAudioController(
   callbacks?: VoiceAudioCallbacks,
 ): VoiceAudioController {
   const audio = new Audio(`data:audio/wav;base64,${audioBase64}`);
-  const clampedSpeed = clampVoiceSpeed(voiceSpeed);
+  let currentSpeed = clampVoiceSpeed(voiceSpeed);
 
   audio.preservesPitch = true;
   const vendorAudio = audio as HTMLAudioElement & {
@@ -93,12 +159,40 @@ export function createVoiceAudioController(
   };
   vendorAudio.mozPreservesPitch = true;
   vendorAudio.webkitPreservesPitch = true;
-  audio.playbackRate = clampedSpeed;
+  audio.playbackRate = currentSpeed;
 
   let stopped = false;
   let sourceNode: MediaElementAudioSourceNode | null = null;
   let analyserNode: AnalyserNode | null = null;
   let telemetryTimer: number | null = null;
+
+  const buildSnapshot = (): SpeechSynthesisPlaybackState => {
+    const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+    const currentTime = Number.isFinite(audio.currentTime) ? Math.max(0, audio.currentTime) : 0;
+    const isPlaying = !stopped && !audio.paused && !audio.ended;
+    const isPaused = !stopped && audio.paused && !audio.ended && currentTime > 0;
+    const active = !stopped && !audio.ended && (isPlaying || isPaused || duration > 0);
+    const progress = duration > 0 ? Math.max(0, Math.min(1, currentTime / duration)) : 0;
+
+    return {
+      active,
+      isPlaying,
+      isPaused,
+      currentTime,
+      duration,
+      progress,
+      playbackRate: currentSpeed,
+    };
+  };
+
+  const emitProgress = () => {
+    const snap = buildSnapshot();
+    if (activeController === controller) {
+      latestPlaybackState = snap;
+      notifyPlaybackListeners();
+    }
+    callbacks?.onProgress?.(snap);
+  };
 
   const stopTelemetryLoop = () => {
     if (telemetryTimer !== null) {
@@ -116,6 +210,11 @@ export function createVoiceAudioController(
 
     telemetryTimer = window.setInterval(() => {
       if (stopped || !analyserNode) return;
+      if (audio.paused) {
+        emitProgress();
+        return;
+      }
+
       analyser.getByteFrequencyData(freqData);
       const bands: number[] = [];
       let total = 0;
@@ -143,6 +242,7 @@ export function createVoiceAudioController(
       const sampleRate = analyser.context.sampleRate || 48000;
       const peakHz = peakMag > 14 ? Math.round((peakBin * sampleRate) / analyser.fftSize) : null;
       useJarvisStore.getState().setAudioTelemetry(bands, level, peakHz);
+      emitProgress();
     }, 50);
   };
 
@@ -158,6 +258,14 @@ export function createVoiceAudioController(
     } catch {
       // ignore disconnect errors
     }
+    if (activeAnalyserRef === analyserNode) {
+      activeAnalyserRef = null;
+    }
+    if (activeController === controller) {
+      activeController = null;
+      latestPlaybackState = { ...IDLE_PLAYBACK_STATE };
+      notifyPlaybackListeners();
+    }
     sourceNode = null;
     analyserNode = null;
   };
@@ -171,17 +279,34 @@ export function createVoiceAudioController(
       }
       const source = ctx.createMediaElementSource(audio);
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.78;
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.76;
       source.connect(analyser);
       analyser.connect(ctx.destination);
       sourceNode = source;
       analyserNode = analyser;
+      activeAnalyserRef = analyser;
       callbacks?.onAnalyserReady?.(analyser);
       startTelemetryLoop(analyser);
+      notifyPlaybackListeners();
     } catch {
       // Fallback cleanly to standard element output if Web Audio graph cannot attach
       disconnectGraph();
+    }
+  };
+
+  audio.onloadedmetadata = () => {
+    emitProgress();
+  };
+
+  audio.onplay = () => {
+    emitProgress();
+  };
+
+  audio.onpause = () => {
+    if (!stopped) {
+      useJarvisStore.getState().resetAudioTelemetry();
+      emitProgress();
     }
   };
 
@@ -199,11 +324,47 @@ export function createVoiceAudioController(
     }
   };
 
-  return {
+  const controller: VoiceAudioController = {
     play: async () => {
       if (stopped) return;
+      activeController = controller;
       await attachAnalyser();
       await audio.play();
+      emitProgress();
+    },
+    pause: () => {
+      if (stopped) return;
+      audio.pause();
+      emitProgress();
+    },
+    resume: async () => {
+      if (stopped) return;
+      const ctx = callbacks?.audioContext ?? getSharedPlaybackContext();
+      if (ctx && ctx.state === 'suspended') {
+        await ctx.resume().catch(() => undefined);
+      }
+      await audio.play();
+      emitProgress();
+    },
+    togglePlayPause: async () => {
+      if (stopped) return;
+      if (audio.paused) {
+        await controller.resume();
+      } else {
+        controller.pause();
+      }
+    },
+    seek: (seconds: number) => {
+      if (stopped) return;
+      const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+      if (dur <= 0) return;
+      audio.currentTime = Math.max(0, Math.min(dur - 0.02, seconds));
+      emitProgress();
+    },
+    setPlaybackRate: (rate: number) => {
+      currentSpeed = clampVoiceSpeed(rate);
+      audio.playbackRate = currentSpeed;
+      emitProgress();
     },
     stop: () => {
       stopped = true;
@@ -211,5 +372,9 @@ export function createVoiceAudioController(
       audio.pause();
       audio.currentTime = 0;
     },
+    getAnalyser: () => analyserNode,
+    getSnapshot: buildSnapshot,
   };
+
+  return controller;
 }

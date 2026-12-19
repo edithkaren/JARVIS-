@@ -14,6 +14,23 @@ import { generateContentResilient, MODELS, parseGeminiError, ttsAi } from './src
 import { orchestrateJarvisTurn, runResearchQuery } from './src/server/intelligence.ts';
 import { fetchLiveTrendingNews } from './src/server/liveFeed.ts';
 import { executeInSandbox, validateExternalUrl } from './src/server/sandbox.ts';
+import {
+  acknowledgeAutomationRuns,
+  executeSyncedWorkflow,
+  getAutomationById,
+  getNextCronRunIso,
+  getUserAutomationRuns,
+  startAutomationScheduler,
+  syncUserAutomations,
+  verifyWebhookToken,
+  type SyncedAutomation,
+} from './src/server/automationScheduler.ts';
+import { routeGlobalCommand } from './src/server/globalCommand.ts';
+import {
+  generateTaskBreakdown,
+  parseTaskVoiceCommand,
+  type CompactTaskSnapshot,
+} from './src/server/taskVoice.ts';
 import type { AgentId, ChatAttachment, LiveFeedCategory } from './src/types/jarvis.ts';
 
 function handleAiError(res: Response, contextLabel: string, error: unknown): void {
@@ -217,6 +234,48 @@ async function startServer() {
       agentCount: AGENT_CATALOG.length,
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // External Workflow Webhook Endpoint (authenticated via per-workflow webhookSecret)
+  app.post('/api/webhooks/:automationId', rateLimit, async (req, res) => {
+    const automationId = String(req.params.automationId || '').trim();
+    const record = getAutomationById(automationId);
+    if (!record) {
+      res.status(404).json({ error: 'Webhook workflow not found or not currently active.' });
+      return;
+    }
+
+    const headerToken =
+      typeof req.headers['x-webhook-token'] === 'string'
+        ? req.headers['x-webhook-token'].trim()
+        : typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
+          ? req.headers.authorization.slice('Bearer '.length).trim()
+          : '';
+    const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    const providedToken = headerToken || queryToken;
+
+    if (!verifyWebhookToken(record.automation.webhookSecret, providedToken)) {
+      res.status(401).json({ error: 'Invalid webhook secret token.' });
+      return;
+    }
+
+    if (!record.automation.enabled) {
+      res.status(409).json({ error: 'Workflow is currently paused.' });
+      return;
+    }
+
+    try {
+      const event = await executeSyncedWorkflow({
+        automation: record.automation,
+        triggerSource: 'webhook',
+        webhookPayload: req.body,
+        isUserHalted: (uid) => emergencyHaltedUsers.has(uid),
+        onBroadcast: broadcastToUser,
+      });
+      res.json(event);
+    } catch (error) {
+      handleAiError(res, 'Webhook workflow execution error', error);
+    }
   });
 
   // Protected API routes
@@ -617,6 +676,136 @@ async function startServer() {
     }
   });
 
+  // Tasks: Natural-language Voice Command Interpreter & AI Breakdown
+  app.post('/api/tasks/voice-command', async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    if (emergencyHaltedUsers.has(uid)) {
+      res.status(423).json({ error: 'Emergency stop is active.' });
+      return;
+    }
+
+    const transcript = String(req.body?.transcript || '').trim();
+    if (!transcript) {
+      res.status(400).json({ error: 'Voice transcript is required.' });
+      return;
+    }
+
+    const tasks = Array.isArray(req.body?.tasks)
+      ? (req.body.tasks as CompactTaskSnapshot[])
+      : [];
+    const selectedTaskId =
+      typeof req.body?.selectedTaskId === 'string' ? req.body.selectedTaskId : null;
+
+    try {
+      const command = await parseTaskVoiceCommand({
+        transcript,
+        tasks,
+        selectedTaskId,
+        currentTimeIso: new Date().toISOString(),
+      });
+      res.json(command);
+    } catch (error) {
+      handleAiError(res, 'Task voice command error', error);
+    }
+  });
+
+  app.post('/api/tasks/breakdown', async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    if (emergencyHaltedUsers.has(uid)) {
+      res.status(423).json({ error: 'Emergency stop is active.' });
+      return;
+    }
+
+    const title = String(req.body?.title || '').trim();
+    const description = String(req.body?.description || '').trim();
+    if (!title) {
+      res.status(400).json({ error: 'Task title is required for breakdown.' });
+      return;
+    }
+
+    try {
+      const items = await generateTaskBreakdown({ title, description });
+      res.json({ items });
+    } catch (error) {
+      handleAiError(res, 'Task breakdown error', error);
+    }
+  });
+
+  // Automations: Cron Schedule Registry & Execution Logs
+  app.post('/api/automations/sync', (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    const rawList = Array.isArray(req.body?.automations)
+      ? (req.body.automations as SyncedAutomation[])
+      : [];
+    syncUserAutomations(uid, rawList);
+
+    const nextSchedules: Record<string, string | null> = {};
+    for (const item of rawList) {
+      if (item?.id && item.triggerType === 'schedule' && item.scheduleExpr) {
+        nextSchedules[item.id] = getNextCronRunIso(item.scheduleExpr);
+      }
+    }
+    res.json({ synced: rawList.length, nextSchedules });
+  });
+
+  app.get('/api/automations/runs', (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    const runs = getUserAutomationRuns(uid);
+    res.json({
+      runs,
+      pendingSync: runs.filter((r) => !r.syncedToFirestore),
+    });
+  });
+
+  app.post('/api/automations/runs/ack', (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    const runIds = Array.isArray(req.body?.runIds) ? req.body.runIds.map(String) : [];
+    acknowledgeAutomationRuns(uid, runIds);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/automations/:automationId/trigger', async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    const automationId = String(req.params.automationId || '').trim();
+    const record = getAutomationById(automationId);
+    if (!record || record.ownerId !== uid) {
+      res.status(404).json({ error: 'Workflow not found.' });
+      return;
+    }
+
+    const triggerSource = req.body?.triggerSource === 'webhook' ? 'webhook' : 'manual';
+    try {
+      const event = await executeSyncedWorkflow({
+        automation: record.automation,
+        triggerSource,
+        webhookPayload: req.body?.payload,
+        isUserHalted: (id) => emergencyHaltedUsers.has(id),
+        onBroadcast: broadcastToUser,
+      });
+      res.json(event);
+    } catch (error) {
+      handleAiError(res, 'Workflow trigger error', error);
+    }
+  });
+
+  // Global Cross-App Command & Voice Router
+  app.post('/api/command/route', async (req: AuthRequest, res) => {
+    const command = String(req.body?.command || '').trim();
+    if (!command) {
+      res.status(400).json({ error: 'Command text is required.' });
+      return;
+    }
+    const workflows = Array.isArray(req.body?.workflows)
+      ? (req.body.workflows as Array<{ id: string; name: string }>)
+      : [];
+    try {
+      const result = await routeGlobalCommand({ command, workflows });
+      res.json(result);
+    } catch (error) {
+      handleAiError(res, 'Global command routing error', error);
+    }
+  });
+
   // Restricted VM Sandbox Execution (requires explicit confirmation flag)
   app.post('/api/sandbox/execute', (req: AuthRequest, res) => {
     const uid = req.user!.uid;
@@ -944,6 +1133,11 @@ async function startServer() {
 
   server.listen(3000, '0.0.0.0', () => {
     console.log('JARVIS AI server listening on http://0.0.0.0:3000');
+  });
+
+  startAutomationScheduler({
+    isUserHalted: (uid) => emergencyHaltedUsers.has(uid),
+    onBroadcast: broadcastToUser,
   });
 }
 

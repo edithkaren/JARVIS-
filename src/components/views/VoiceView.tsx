@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, Radio, Square, Volume2, VolumeX } from 'lucide-react';
+import { Compass, Mic, MicOff, Radio, Square, Volume2, VolumeX } from 'lucide-react';
 import { authedFetch } from '../../lib/apiClient';
 import { playStarkCue } from '../../lib/starkSound';
 import {
@@ -9,7 +9,6 @@ import {
   type VoiceAudioController,
 } from '../../lib/voiceAudio';
 import { useJarvisStore } from '../../store/useJarvisStore';
-import { JarvisCore3D } from '../JarvisCore3D';
 import { VoiceSpectrum3D } from '../VoiceSpectrum3D';
 import { VoiceVisualizerCanvas, type VisualizerMode } from '../VoiceVisualizerCanvas';
 import { WakeCalibrationSliders } from '../WakeCalibrationSliders';
@@ -44,6 +43,7 @@ export function VoiceView({
 }: VoiceViewProps) {
   const coreState = useJarvisStore((s) => s.coreState);
   const setCoreState = useJarvisStore((s) => s.setCoreState);
+  const setActiveScreen = useJarvisStore((s) => s.setActiveScreen);
   const emergencyStop = useJarvisStore((s) => s.emergencyStop);
   const pushNotification = useJarvisStore((s) => s.pushNotification);
   const wakeEnabled = useJarvisStore((s) => s.wakeEnabled);
@@ -58,9 +58,10 @@ export function VoiceView({
   const [isRecording, setIsRecording] = useState(false);
   const [continuousMode, setContinuousMode] = useState(false);
   const [autoSpeak, setAutoSpeak] = useState(true);
-  const [visualizerKind, setVisualizerKind] = useState<'3d' | '2d'>('3d');
+  const [visualizerKind, setVisualizerKind] = useState<'2d' | '3d' | 'dual'>('2d');
   const [audioLevel, setAudioLevel] = useState(0);
   const [activeAnalyser, setActiveAnalyser] = useState<AnalyserNode | null>(null);
+  const [lastSpokenText, setLastSpokenText] = useState('');
   const [turns, setTurns] = useState<VoiceTurn[]>([]);
   const [processing, setProcessing] = useState(false);
 
@@ -131,49 +132,65 @@ export function VoiceView({
     }
   };
 
-  const playTts = async (text: string): Promise<void> => {
-    if (!autoSpeak) return;
+  const playTts = async (text: string, forceSpeak = false): Promise<void> => {
+    if (!autoSpeak && !forceSpeak) return;
+    interruptSpeech();
+    setLastSpokenText(text);
     setCoreState('speaking');
     const audioContext = ensurePlaybackAudioContext();
-    const ttsRes = await authedFetch<{ audioBase64: string }>('/api/voice/tts', {
-      method: 'POST',
-      body: JSON.stringify({
-        text: text.slice(0, 1600),
-        voiceName: preferredVoice,
-        voicePitch,
-        voiceSpeed,
-      }),
-    });
-    await new Promise<void>((resolve) => {
-      const controller = createVoiceAudioController(ttsRes.audioBase64, voiceSpeed, {
-        audioContext,
-        onAnalyserReady: (analyser) => {
-          setActiveAnalyser(analyser);
-        },
-        onEnded: () => {
+    try {
+      const ttsRes = await authedFetch<{ audioBase64: string }>('/api/voice/tts', {
+        method: 'POST',
+        body: JSON.stringify({
+          text: text.slice(0, 1600),
+          voiceName: preferredVoice,
+          voicePitch,
+          voiceSpeed,
+        }),
+      });
+      await new Promise<void>((resolve) => {
+        const controller = createVoiceAudioController(ttsRes.audioBase64, voiceSpeed, {
+          audioContext,
+          onAnalyserReady: (analyser) => {
+            setActiveAnalyser(analyser);
+          },
+          onProgress: (snap) => {
+            if (snap.active) {
+              setCoreState(snap.isPlaying ? 'speaking' : emergencyStop ? 'halted' : 'idle');
+            }
+          },
+          onEnded: () => {
+            activeAudioRef.current = null;
+            setActiveAnalyser(null);
+            setAudioLevel(0);
+            setCoreState(emergencyStop ? 'halted' : 'idle');
+            resolve();
+          },
+          onError: () => {
+            activeAudioRef.current = null;
+            setActiveAnalyser(null);
+            setAudioLevel(0);
+            setCoreState(emergencyStop ? 'halted' : 'idle');
+            resolve();
+          },
+        });
+        activeAudioRef.current = controller;
+        controller.play().catch(() => {
           activeAudioRef.current = null;
           setActiveAnalyser(null);
           setAudioLevel(0);
           setCoreState(emergencyStop ? 'halted' : 'idle');
           resolve();
-        },
-        onError: () => {
-          activeAudioRef.current = null;
-          setActiveAnalyser(null);
-          setAudioLevel(0);
-          setCoreState(emergencyStop ? 'halted' : 'idle');
-          resolve();
-        },
+        });
       });
-      activeAudioRef.current = controller;
-      controller.play().catch(() => {
-        activeAudioRef.current = null;
-        setActiveAnalyser(null);
-        setAudioLevel(0);
-        setCoreState(emergencyStop ? 'halted' : 'idle');
-        resolve();
+    } catch (err) {
+      setCoreState(emergencyStop ? 'halted' : 'idle');
+      pushNotification({
+        title: 'Speech synthesis failed',
+        message: err instanceof Error ? err.message : 'Unable to synthesize speech',
+        level: 'error',
       });
-    });
+    }
   };
 
   const processTranscript = async (transcript: string) => {
@@ -308,7 +325,50 @@ export function VoiceView({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
       <div className="lg:col-span-5 space-y-5">
-        <JarvisCore3D state={coreState} audioLevel={audioLevel} />
+        <div className="hud-panel rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-100">Acoustic Channel Matrix</h2>
+              <p className="text-[11px] text-slate-400">
+                Voice synthesis &amp; microphone spectrum telemetry
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                playStarkCue('nav');
+                setActiveScreen('dashboard');
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-cyan-500/25 bg-[#02060D] text-cyan-300 hover:border-cyan-400/60 hover:bg-cyan-500/10 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Compass className="w-3.5 h-3.5" />
+              Open Center Core
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            <div className="hud-tile rounded-lg p-2.5">
+              <div className="text-[10px] text-slate-500">Persona</div>
+              <div className="font-mono font-semibold text-cyan-200 truncate">{preferredVoice}</div>
+            </div>
+            <div className="hud-tile rounded-lg p-2.5">
+              <div className="text-[10px] text-slate-500">Pitch / Speed</div>
+              <div className="font-mono font-semibold text-slate-200 tabular-nums">
+                {formatPitchLabel(voicePitch)} · {formatSpeedLabel(voiceSpeed)}
+              </div>
+            </div>
+            <div className="hud-tile rounded-lg p-2.5">
+              <div className="text-[10px] text-slate-500">Core State</div>
+              <div className="font-mono font-semibold uppercase text-emerald-300">{coreState}</div>
+            </div>
+            <div className="hud-tile rounded-lg p-2.5">
+              <div className="text-[10px] text-slate-500">Audio Peak</div>
+              <div className="font-mono font-semibold text-amber-300 tabular-nums">
+                {Math.round(audioLevel * 100)}%
+              </div>
+            </div>
+          </div>
+        </div>
 
         <div className="hud-panel rounded-xl p-5 space-y-4">
           <div className="flex items-center justify-between text-xs">
@@ -330,8 +390,19 @@ export function VoiceView({
               <div className="inline-flex items-center gap-0.5 rounded-md bg-[#02060D] p-0.5 border border-cyan-500/20">
                 <button
                   type="button"
+                  onClick={() => setVisualizerKind('2d')}
+                  className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                    visualizerKind === '2d'
+                      ? 'bg-cyan-500/20 text-cyan-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Canvas Waveform
+                </button>
+                <button
+                  type="button"
                   onClick={() => setVisualizerKind('3d')}
-                  className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors ${
+                  className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
                     visualizerKind === '3d'
                       ? 'bg-cyan-500/20 text-cyan-200'
                       : 'text-slate-400 hover:text-slate-200'
@@ -341,26 +412,34 @@ export function VoiceView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setVisualizerKind('2d')}
-                  className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors ${
-                    visualizerKind === '2d'
+                  onClick={() => setVisualizerKind('dual')}
+                  className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                    visualizerKind === 'dual'
                       ? 'bg-cyan-500/20 text-cyan-200'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  2D Oscilloscope
+                  Dual
                 </button>
               </div>
             </div>
 
-            {visualizerKind === '3d' ? (
-              <VoiceSpectrum3D
+            {(visualizerKind === '2d' || visualizerKind === 'dual') && (
+              <VoiceVisualizerCanvas
                 analyser={activeAnalyser}
                 mode={visualizerMode}
                 onAudioLevel={setAudioLevel}
+                canReplay={Boolean(lastSpokenText)}
+                onRequestReplay={() => {
+                  if (lastSpokenText) {
+                    void playTts(lastSpokenText, true);
+                  }
+                }}
               />
-            ) : (
-              <VoiceVisualizerCanvas
+            )}
+
+            {(visualizerKind === '3d' || visualizerKind === 'dual') && (
+              <VoiceSpectrum3D
                 analyser={activeAnalyser}
                 mode={visualizerMode}
                 onAudioLevel={setAudioLevel}
@@ -515,6 +594,21 @@ export function VoiceView({
             voice commands directly below.
           </p>
           <div className="flex flex-wrap gap-2 pt-1">
+            <button
+              type="button"
+              disabled={processing || emergencyStop}
+              onClick={() => {
+                playStarkCue('activate');
+                void playTts(
+                  'JARVIS speech synthesis controller online. Acoustic waveform and harmonic frequency channels calibrated.',
+                  true,
+                );
+              }}
+              className="text-xs px-3 py-1.5 rounded-md border border-cyan-400/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Volume2 className="w-3.5 h-3.5" />
+              Test Speech Synth
+            </button>
             {SAMPLE_VOICE_COMMANDS.map((cmd) => (
               <button
                 key={cmd}
@@ -541,11 +635,24 @@ export function VoiceView({
             turns.map((t) => (
               <div
                 key={t.id}
-                className="rounded-lg border border-cyan-500/20 bg-[#02060D] p-3.5 space-y-1"
+                className="rounded-lg border border-cyan-500/20 bg-[#02060D] p-3.5 space-y-1.5"
               >
-                <div className="text-xs text-slate-400">
-                  {t.speaker}
-                  {t.agent ? ` · ${t.agent}` : ''}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs text-slate-400">
+                    {t.speaker}
+                    {t.agent ? ` · ${t.agent}` : ''}
+                  </div>
+                  {t.speaker === 'JARVIS' && (
+                    <button
+                      type="button"
+                      disabled={emergencyStop}
+                      onClick={() => void playTts(t.text, true)}
+                      className="inline-flex items-center gap-1 text-[11px] text-cyan-300 hover:text-cyan-200 transition-colors"
+                    >
+                      <Volume2 className="w-3 h-3" />
+                      Speak
+                    </button>
+                  )}
                 </div>
                 <div className="text-sm text-slate-200 whitespace-pre-wrap">{t.text}</div>
               </div>
