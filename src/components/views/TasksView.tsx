@@ -31,20 +31,18 @@ import { playStarkCue } from '../../lib/starkSound';
 import {
   appendPlannedSubtasks,
   computeNextDueDate,
-  deleteSubtaskBranch,
-  findBestSubtaskMatch,
-  findBestTaskMatch,
   getSubtaskStats,
   resetSubtasksForRecurrence,
   sanitizeSubtasks,
-  toggleSubtaskItem,
 } from '../../lib/taskTree';
 import {
   clampVoicePitch,
   clampVoiceSpeed,
-  createVoiceAudioController,
+  createTtsPlaybackController,
+  type TtsApiResponse,
   type VoiceAudioController,
 } from '../../lib/voiceAudio';
+import { executeTaskVoiceCommand } from '../../lib/taskVoiceExecutor';
 import { AGENT_CATALOG } from '../../server/agents';
 import { useJarvisStore } from '../../store/useJarvisStore';
 import type {
@@ -53,7 +51,6 @@ import type {
   TaskRecurrence,
   TaskRecord,
   TaskSubtask,
-  TaskVoiceCommandResult,
   TaskVoicePlannedSubtask,
 } from '../../types/jarvis';
 import { TaskAnalyticsChartWidget } from '../TaskAnalyticsChartWidget';
@@ -65,6 +62,7 @@ interface TasksViewProps {
   preferredVoice?: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
   voicePitch?: number;
   voiceSpeed?: number;
+  onExecuteTaskCommand?: (transcript: string, source: 'voice' | 'manual') => Promise<void>;
 }
 
 type TaskFilter = 'all' | 'open' | 'in_progress' | 'completed';
@@ -117,15 +115,46 @@ const PRIORITY_TEXT_COLORS: Record<TaskRecord['priority'], string> = {
   critical: 'text-red-400',
 };
 
+const COMPLETION_PARTICLES: Array<{
+  tx: string;
+  ty: string;
+  size: string;
+  color: string;
+  delay: string;
+}> = [
+  { tx: '0px', ty: '-32px', size: 'w-1.5 h-1.5', color: 'bg-emerald-300 shadow-[0_0_8px_#34d399]', delay: '0ms' },
+  { tx: '22px', ty: '-24px', size: 'w-1 h-1', color: 'bg-cyan-300 shadow-[0_0_6px_#22d3ee]', delay: '20ms' },
+  { tx: '32px', ty: '-4px', size: 'w-1.5 h-1.5', color: 'bg-amber-300 shadow-[0_0_8px_#fbbf24]', delay: '35ms' },
+  { tx: '26px', ty: '18px', size: 'w-1 h-1', color: 'bg-emerald-400 shadow-[0_0_6px_#34d399]', delay: '15ms' },
+  { tx: '8px', ty: '30px', size: 'w-1.5 h-1.5', color: 'bg-cyan-200 shadow-[0_0_6px_#67e8f9]', delay: '40ms' },
+  { tx: '-14px', ty: '28px', size: 'w-1 h-1', color: 'bg-amber-200 shadow-[0_0_6px_#fcd34d]', delay: '25ms' },
+  { tx: '-30px', ty: '12px', size: 'w-1.5 h-1.5', color: 'bg-emerald-300 shadow-[0_0_8px_#34d399]', delay: '10ms' },
+  { tx: '-32px', ty: '-12px', size: 'w-1 h-1', color: 'bg-cyan-300 shadow-[0_0_6px_#22d3ee]', delay: '30ms' },
+  { tx: '-18px', ty: '-28px', size: 'w-1.5 h-1.5', color: 'bg-amber-300 shadow-[0_0_8px_#fbbf24]', delay: '5ms' },
+  { tx: '14px', ty: '-36px', size: 'w-1 h-1', color: 'bg-emerald-200 shadow-[0_0_6px_#6ee7b7]', delay: '45ms' },
+  { tx: '38px', ty: '8px', size: 'w-1 h-1', color: 'bg-cyan-200 shadow-[0_0_6px_#67e8f9]', delay: '55ms' },
+  { tx: '-24px', ty: '-2px', size: 'w-1 h-1', color: 'bg-emerald-400 shadow-[0_0_6px_#34d399]', delay: '50ms' },
+];
+
 export function TasksView({
   tasks,
   preferredVoice = 'Kore',
   voicePitch = 0,
   voiceSpeed = 1.0,
+  onExecuteTaskCommand,
 }: TasksViewProps) {
   const emergencyStop = useJarvisStore((s) => s.emergencyStop);
   const pushNotification = useJarvisStore((s) => s.pushNotification);
   const setPendingAction = useJarvisStore((s) => s.setPendingAction);
+  const voiceCommandsBusy = useJarvisStore((s) => s.voiceCommandsBusy);
+  const voiceCommandsLastTranscript = useJarvisStore((s) => s.voiceCommandsLastTranscript);
+  const voiceCommandsLastResult = useJarvisStore((s) => s.voiceCommandsLastResult);
+  const voiceCommandsError = useJarvisStore((s) => s.voiceCommandsError);
+  const voiceCommandsReplyEnabled = useJarvisStore((s) => s.voiceCommandsReplyEnabled);
+  const toggleVoiceCommandsReply = useJarvisStore((s) => s.toggleVoiceCommandsReply);
+  const setVoiceCommandsState = useJarvisStore((s) => s.setVoiceCommandsState);
+  const voiceCommandsLastCelebration = useJarvisStore((s) => s.voiceCommandsLastCelebration);
+  const voiceCommandsUiEvent = useJarvisStore((s) => s.voiceCommandsUiEvent);
 
   // Queue filter & layout mode
   const [layoutMode, setLayoutMode] = useState<TasksLayoutMode>(() => {
@@ -187,13 +216,37 @@ export function TasksView({
   const [outliningDraft, setOutliningDraft] = useState(false);
   const [creating, setCreating] = useState(false);
 
-  // Voice commands state
-  const [voiceBusy, setVoiceBusy] = useState(false);
-  const [voiceFeedback, setVoiceFeedback] = useState(true);
-  const [lastTranscript, setLastTranscript] = useState('');
-  const [lastResultText, setLastResultText] = useState('');
-  const [lastVoiceError, setLastVoiceError] = useState('');
+  // Voice reply controller (used only if parent executor isn't provided)
   const replyAudioRef = useRef<VoiceAudioController | null>(null);
+  const lastCelebrationTokenRef = useRef<number>(
+    useJarvisStore.getState().voiceCommandsLastCelebration?.token ?? 0,
+  );
+  const lastUiEventTokenRef = useRef<number>(
+    useJarvisStore.getState().voiceCommandsUiEvent?.token ?? 0,
+  );
+  const [celebratingTasks, setCelebratingTasks] = useState<Record<string, number>>({});
+  const celebrationTimersRef = useRef<Record<string, number>>({});
+
+  const triggerTaskCelebration = useCallback((taskId: string, playSound = true) => {
+    if (playSound) {
+      playStarkCue('confirm');
+    }
+    const existingTimer = celebrationTimersRef.current[taskId];
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+    }
+    const token = Date.now();
+    setCelebratingTasks((prev) => ({ ...prev, [taskId]: token }));
+    celebrationTimersRef.current[taskId] = window.setTimeout(() => {
+      delete celebrationTimersRef.current[taskId];
+      setCelebratingTasks((prev) => {
+        if (!(taskId in prev)) return prev;
+        const next = { ...prev };
+        delete next[taskId];
+        return next;
+      });
+    }, 1050);
+  }, []);
 
   useEffect(() => {
     try {
@@ -204,11 +257,54 @@ export function TasksView({
   }, [layoutMode]);
 
   useEffect(() => {
+    const timersMap = celebrationTimersRef.current;
     return () => {
       replyAudioRef.current?.stop();
       replyAudioRef.current = null;
+      Object.values(timersMap).forEach((timerId) => window.clearTimeout(timerId));
     };
   }, []);
+
+  // Trigger completion glow/particles when a global voice command completes a task
+  useEffect(() => {
+    if (
+      !voiceCommandsLastCelebration ||
+      voiceCommandsLastCelebration.token <= lastCelebrationTokenRef.current
+    ) {
+      return;
+    }
+    lastCelebrationTokenRef.current = voiceCommandsLastCelebration.token;
+    triggerTaskCelebration(voiceCommandsLastCelebration.taskId, false);
+  }, [voiceCommandsLastCelebration, triggerTaskCelebration]);
+
+  // Reflect focus, expand, filter, and search updates from global voice commands once per event
+  useEffect(() => {
+    if (!voiceCommandsUiEvent || voiceCommandsUiEvent.token <= lastUiEventTokenRef.current) {
+      return;
+    }
+    lastUiEventTokenRef.current = voiceCommandsUiEvent.token;
+    if (voiceCommandsUiEvent.filter) {
+      setFilter(voiceCommandsUiEvent.filter);
+    }
+    if (voiceCommandsUiEvent.searchQuery !== undefined) {
+      setSearchQuery(voiceCommandsUiEvent.searchQuery);
+    }
+    if (voiceCommandsUiEvent.expandAll !== undefined) {
+      const expand = voiceCommandsUiEvent.expandAll;
+      const next: Record<string, boolean> = {};
+      for (const t of tasks) {
+        next[t.id] = expand;
+      }
+      setExpandedTaskIds(next);
+    }
+    if (voiceCommandsUiEvent.expandTaskId) {
+      const id = voiceCommandsUiEvent.expandTaskId;
+      setExpandedTaskIds((prev) => ({ ...prev, [id]: true }));
+    }
+    if (voiceCommandsUiEvent.focusTaskId !== undefined) {
+      setFocusedTaskId(voiceCommandsUiEvent.focusTaskId);
+    }
+  }, [voiceCommandsUiEvent, tasks]);
 
   const orderedTasks = useMemo(() => {
     return tasks
@@ -264,7 +360,7 @@ export function TasksView({
       const clean = text.trim();
       if (!clean || emergencyStop) return;
       try {
-        const res = await authedFetch<{ audioBase64: string }>('/api/voice/tts', {
+        const res = await authedFetch<TtsApiResponse>('/api/voice/tts', {
           method: 'POST',
           body: JSON.stringify({
             text: clean,
@@ -274,9 +370,11 @@ export function TasksView({
           }),
         });
         replyAudioRef.current?.stop();
-        const ctrl = createVoiceAudioController(
-          res.audioBase64,
+        const ctrl = createTtsPlaybackController(
+          res,
+          clean,
           clampVoiceSpeed(voiceSpeed),
+          clampVoicePitch(voicePitch),
           {
             onEnded: () => {
               replyAudioRef.current = null;
@@ -340,6 +438,7 @@ export function TasksView({
         });
 
         if (autoComplete) {
+          triggerTaskCelebration(task.id);
           pushNotification({
             title: 'Task rolled up to Completed',
             message: `All ${stats.total} sub-tasks on "${task.title}" finished.`,
@@ -357,7 +456,7 @@ export function TasksView({
         setBusyTaskId(null);
       }
     },
-    [maybeSpawnNextRecurrence, pushNotification],
+    [maybeSpawnNextRecurrence, pushNotification, triggerTaskCelebration],
   );
 
   const handleExecuteSubtaskAgent = useCallback(
@@ -534,7 +633,12 @@ export function TasksView({
 
   const handleStatusChange = async (task: TaskRecord, nextStatus: TaskRecord['status']) => {
     if (task.status === nextStatus) return;
-    playStarkCue('nav');
+    const isCompleting = nextStatus === 'completed' && task.status !== 'completed';
+    if (isCompleting) {
+      triggerTaskCelebration(task.id);
+    } else {
+      playStarkCue('nav');
+    }
     setBusyTaskId(task.id);
     try {
       if (
@@ -545,7 +649,7 @@ export function TasksView({
       }
       await updateTaskRecord(task.id, { status: nextStatus });
 
-      if (nextStatus === 'completed' && task.status !== 'completed') {
+      if (isCompleting) {
         await maybeSpawnNextRecurrence(task);
       }
     } catch (err) {
@@ -606,8 +710,14 @@ export function TasksView({
       return;
     }
 
-    playStarkCue('nav');
     const destinationStatus = targetStatus ?? sourceTask.status;
+    const isCompleting =
+      destinationStatus === 'completed' && sourceTask.status !== 'completed';
+    if (isCompleting) {
+      triggerTaskCelebration(sourceTask.id);
+    } else {
+      playStarkCue('nav');
+    }
 
     // Compute fresh contiguous order values for the destination list
     const withoutSource = orderedTasks.filter((t) => t.id !== sourceTaskId);
@@ -753,264 +863,68 @@ export function TasksView({
 
   const executeVoiceCommand = useCallback(
     async (transcript: string) => {
+      if (onExecuteTaskCommand) {
+        await onExecuteTaskCommand(transcript, 'manual');
+        return;
+      }
       const clean = transcript.trim();
       if (!clean || emergencyStop) return;
-
-      setLastTranscript(clean);
-      setLastVoiceError('');
-      setVoiceBusy(true);
-
+      setVoiceCommandsState({
+        voiceCommandsLastTranscript: clean,
+        voiceCommandsError: '',
+        voiceCommandsBusy: true,
+      });
       try {
-        const compactTasks = orderedTasks.slice(0, 35).map((t) => ({
-          id: t.id,
-          title: t.title,
-          description: t.description,
-          status: t.status,
-          priority: t.priority,
-          dueAt: t.dueAt,
-          subtasks: t.subtasks ?? [],
-        }));
-
-        const cmd = await authedFetch<TaskVoiceCommandResult>('/api/tasks/voice-command', {
-          method: 'POST',
-          body: JSON.stringify({
-            transcript: clean,
-            tasks: compactTasks,
-            selectedTaskId: focusedTaskId,
-          }),
+        const result = await executeTaskVoiceCommand({
+          transcript: clean,
+          tasks: orderedTasks,
+          selectedTaskId: focusedTaskId,
         });
-
-        const resolveTargetTask = (): TaskRecord | null => {
-          if (cmd.taskId) {
-            const exact = orderedTasks.find((t) => t.id === cmd.taskId);
-            if (exact) return exact;
-            const byName = findBestTaskMatch(orderedTasks, cmd.taskId);
-            if (byName) return byName;
-          }
-          if (focusedTaskId) {
-            const focused = orderedTasks.find((t) => t.id === focusedTaskId);
-            if (focused) return focused;
-          }
-          return findBestTaskMatch(orderedTasks, clean) ?? orderedTasks[0] ?? null;
-        };
-
-        let finalMessage = cmd.spokenSummary || 'Command executed.';
-
-        switch (cmd.action) {
-          case 'create_task': {
-            const taskTitle = (cmd.title || clean).trim().slice(0, 200);
-            const initialSubs = cmd.items?.length
-              ? appendPlannedSubtasks([], cmd.items)
-              : [];
-            const newId = await createTaskRecord({
-              title: taskTitle,
-              description: (cmd.description || '').slice(0, 2000),
-              priority: cmd.priority || 'medium',
-              dueAt: cmd.dueAt || '',
-              agentId: cmd.agentId || 'personal_assistant',
-              subtasks: initialSubs,
-            });
-            if (newId) {
-              setFocusedTaskId(newId);
-              setExpandedTaskIds((prev) => ({ ...prev, [newId]: true }));
-            }
-            playStarkCue('confirm');
-            break;
-          }
-
-          case 'add_subtask': {
-            const target = resolveTargetTask();
-            if (!target) {
-              throw new Error('No task found to add sub-tasks to.');
-            }
-            const itemsToAdd =
-              cmd.items && cmd.items.length > 0
-                ? cmd.items
-                : [{ title: cmd.title || clean }];
-            let parentSubId = cmd.parentSubtaskId || null;
-            if (parentSubId && !(target.subtasks ?? []).some((s) => s.id === parentSubId)) {
-              const matchedParent = findBestSubtaskMatch(target.subtasks ?? [], parentSubId);
-              parentSubId = matchedParent?.id ?? null;
-            }
-            const nextSubs = appendPlannedSubtasks(
-              target.subtasks ?? [],
-              itemsToAdd,
-              parentSubId,
-            );
-            await saveTaskSubtasks(target, nextSubs);
-            setExpandedTaskIds((prev) => ({ ...prev, [target.id]: true }));
-            setFocusedTaskId(target.id);
-            playStarkCue('confirm');
-            break;
-          }
-
-          case 'breakdown_task': {
-            const target = resolveTargetTask();
-            if (!target) {
-              throw new Error('No task found to break down.');
-            }
-            let items = cmd.items ?? [];
-            if (items.length === 0) {
-              const res = await authedFetch<{ items: TaskVoicePlannedSubtask[] }>(
-                '/api/tasks/breakdown',
-                {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    title: target.title,
-                    description: target.description,
-                  }),
-                },
-              );
-              items = res.items ?? [];
-            }
-            const nextSubs = appendPlannedSubtasks(target.subtasks ?? [], items);
-            await saveTaskSubtasks(target, nextSubs);
-            setExpandedTaskIds((prev) => ({ ...prev, [target.id]: true }));
-            setFocusedTaskId(target.id);
-            finalMessage = `Added ${items.length} breakdown sub-tasks to "${target.title}".`;
-            playStarkCue('confirm');
-            break;
-          }
-
-          case 'toggle_subtask': {
-            const target = resolveTargetTask();
-            if (!target || !(target.subtasks ?? []).length) {
-              throw new Error('No matching sub-task found.');
-            }
-            const existingSubs = target.subtasks ?? [];
-            let matchedSub =
-              (cmd.subtaskId && existingSubs.find((s) => s.id === cmd.subtaskId)) || null;
-            if (!matchedSub) {
-              matchedSub = findBestSubtaskMatch(
-                existingSubs,
-                cmd.subtaskId || cmd.title || clean,
-              );
-            }
-            if (!matchedSub) {
-              throw new Error(`Could not locate that sub-task inside "${target.title}".`);
-            }
-            const nextSubs = toggleSubtaskItem(existingSubs, matchedSub.id, cmd.completed);
-            await saveTaskSubtasks(target, nextSubs);
-            setExpandedTaskIds((prev) => ({ ...prev, [target.id]: true }));
-            setFocusedTaskId(target.id);
-            playStarkCue('nav');
-            break;
-          }
-
-          case 'delete_subtask': {
-            const target = resolveTargetTask();
-            if (!target || !(target.subtasks ?? []).length) {
-              throw new Error('No matching sub-task found to remove.');
-            }
-            const existingSubs = target.subtasks ?? [];
-            const matchedSub =
-              (cmd.subtaskId && existingSubs.find((s) => s.id === cmd.subtaskId)) ||
-              findBestSubtaskMatch(existingSubs, cmd.subtaskId || cmd.title || clean);
-            if (!matchedSub) {
-              throw new Error(`Could not find sub-task to delete in "${target.title}".`);
-            }
-            const nextSubs = deleteSubtaskBranch(existingSubs, matchedSub.id);
-            await saveTaskSubtasks(target, nextSubs);
-            setFocusedTaskId(target.id);
-            playStarkCue('nav');
-            break;
-          }
-
-          case 'update_task': {
-            const target = resolveTargetTask();
-            if (!target) {
-              throw new Error('No matching task found to update.');
-            }
-            if (target.status === 'completed' || target.status === 'cancelled') {
-              await updateTaskRecord(target.id, { status: 'todo' });
-            }
-            await updateTaskRecord(target.id, {
-              ...(cmd.status ? { status: cmd.status } : {}),
-              ...(cmd.priority ? { priority: cmd.priority } : {}),
-              ...(cmd.dueAt !== undefined && cmd.dueAt !== '' ? { dueAt: cmd.dueAt } : {}),
-              ...(cmd.title ? { title: cmd.title } : {}),
-              ...(cmd.description ? { description: cmd.description } : {}),
-              ...(cmd.agentId ? { agentId: cmd.agentId } : {}),
-            });
-            if (cmd.status === 'completed' && target.status !== 'completed') {
-              await maybeSpawnNextRecurrence(target);
-            }
-            setFocusedTaskId(target.id);
-            playStarkCue('confirm');
-            break;
-          }
-
-          case 'delete_task': {
-            const target = resolveTargetTask();
-            if (!target) {
-              throw new Error('No matching task found to delete.');
-            }
-            await deleteTaskRecord(target.id);
-            if (focusedTaskId === target.id) {
-              setFocusedTaskId(null);
-            }
-            playStarkCue('nav');
-            break;
-          }
-
-          case 'filter_tasks': {
-            if (cmd.filter) setFilter(cmd.filter);
-            if (cmd.searchQuery !== undefined) setSearchQuery(cmd.searchQuery);
-            playStarkCue('nav');
-            break;
-          }
-
-          case 'expand_all': {
-            handleExpandAll(Boolean(cmd.expanded));
-            break;
-          }
-
-          case 'read_summary': {
-            const openList = orderedTasks.filter(
-              (t) => t.status === 'todo' || t.status === 'in_progress',
-            );
-            const highList = openList.filter(
-              (t) => t.priority === 'critical' || t.priority === 'high',
-            );
-            finalMessage =
-              openList.length === 0
-                ? `All ${orderedTasks.length} tasks are completed. Your active queue is clear.`
-                : `You have ${openList.length} open task${openList.length === 1 ? '' : 's'}, ${highList.length} high or critical priority, and ${queueStats.subDone} of ${queueStats.subTotal} checklist steps completed. Top item: ${openList[0].title}.`;
-            playStarkCue('nav');
-            if (!voiceFeedback) {
-              void speakSummary(finalMessage);
-            }
-            break;
-          }
-
-          default: {
-            setLastVoiceError(cmd.spokenSummary || `Unrecognized command: "${clean}"`);
-            return;
-          }
+        if (!result.ok) {
+          setVoiceCommandsState({
+            voiceCommandsError: result.error || `Unrecognized command: "${clean}"`,
+          });
+          return;
         }
-
-        setLastResultText(finalMessage);
-        if (voiceFeedback) {
-          void speakSummary(finalMessage);
+        setVoiceCommandsState({ voiceCommandsLastResult: result.spokenSummary });
+        if (result.celebratedTaskId) {
+          triggerTaskCelebration(result.celebratedTaskId, false);
+        }
+        if (result.focusTaskId !== undefined) {
+          setFocusedTaskId(result.focusTaskId);
+        }
+        if (result.expandTaskId) {
+          setExpandedTaskIds((prev) => ({ ...prev, [result.expandTaskId!]: true }));
+        }
+        if (result.uiFilter?.filter) setFilter(result.uiFilter.filter);
+        if (result.uiFilter?.searchQuery !== undefined) {
+          setSearchQuery(result.uiFilter.searchQuery);
+        }
+        if (result.uiFilter?.expandAll !== undefined) {
+          handleExpandAll(result.uiFilter.expandAll);
+        }
+        if (voiceCommandsReplyEnabled || result.forceSpeak) {
+          void speakSummary(result.spokenSummary);
         }
       } catch (err) {
-        setLastVoiceError(
-          err instanceof Error ? err.message : 'Unable to process task voice command.',
-        );
+        setVoiceCommandsState({
+          voiceCommandsError:
+            err instanceof Error ? err.message : 'Unable to process task voice command.',
+        });
       } finally {
-        setVoiceBusy(false);
+        setVoiceCommandsState({ voiceCommandsBusy: false });
       }
     },
     [
       emergencyStop,
       focusedTaskId,
-      maybeSpawnNextRecurrence,
+      handleExpandAll,
+      onExecuteTaskCommand,
       orderedTasks,
-      queueStats.subDone,
-      queueStats.subTotal,
-      saveTaskSubtasks,
+      setVoiceCommandsState,
       speakSummary,
-      voiceFeedback,
+      triggerTaskCelebration,
+      voiceCommandsReplyEnabled,
     ],
   );
 
@@ -1158,6 +1072,8 @@ export function TasksView({
     const isFocused = focusedTaskId === task.id;
     const isEditing = editingTaskId === task.id;
     const isBusy = busyTaskId === task.id || breakingDownId === task.id;
+    const celebrationToken = celebratingTasks[task.id];
+    const isCelebrating = celebrationToken !== undefined;
     const dropMatch = dragOverTarget?.taskId === task.id && draggingTaskId !== task.id
       ? dragOverTarget.position
       : null;
@@ -1222,8 +1138,19 @@ export function TasksView({
           dropMatch === 'after' ? 'border-b-2 border-b-cyan-400 bg-cyan-500/10' : ''
         } ${isFocused ? 'border-cyan-400/60 bg-cyan-500/[0.04]' : ''} ${
           draggingTaskId === task.id ? 'opacity-45 scale-[0.99]' : ''
-        }`}
+        } ${isCelebrating ? 'task-complete-glow z-10' : ''}`}
       >
+        {/* Holographic completion light sweep across the card */}
+        {isCelebrating && (
+          <div
+            key={`sheen-${celebrationToken}`}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl"
+          >
+            <div className="task-complete-sheen absolute inset-y-0 left-0 w-1/2" />
+          </div>
+        )}
+
         {isEditing ? (
           <div className="space-y-2.5">
             <input
@@ -1339,10 +1266,38 @@ export function TasksView({
                     void handleStatusChange(task, done ? 'todo' : 'completed')
                   }
                   aria-label={`Toggle ${task.title}`}
-                  className="mt-0.5 text-slate-400 hover:text-cyan-300 shrink-0 disabled:opacity-50"
+                  className="relative mt-0.5 text-slate-400 hover:text-cyan-300 shrink-0 disabled:opacity-50"
                 >
+                  {isCelebrating && (
+                    <span
+                      key={`burst-${celebrationToken}`}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-1/2 top-1/2 w-0 h-0 z-20"
+                    >
+                      <span className="task-complete-ring absolute left-0 top-0 w-5 h-5 rounded-full border-2 border-emerald-300/90 shadow-[0_0_12px_rgba(52,211,153,0.75)]" />
+                      {COMPLETION_PARTICLES.map((p, idx) => (
+                        <span
+                          key={idx}
+                          className={`task-complete-particle absolute left-0 top-0 rounded-full ${p.size} ${p.color}`}
+                          style={
+                            {
+                              '--tx': p.tx,
+                              '--ty': p.ty,
+                              '--delay': p.delay,
+                            } as React.CSSProperties
+                          }
+                        />
+                      ))}
+                    </span>
+                  )}
                   {done ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                    <CheckCircle2
+                      className={`w-4 h-4 text-emerald-400 ${
+                        isCelebrating
+                          ? 'task-complete-check-pop drop-shadow-[0_0_8px_rgba(52,211,153,0.9)]'
+                          : ''
+                      }`}
+                    />
                   ) : (
                     <Circle className="w-4 h-4" />
                   )}
@@ -1587,13 +1542,13 @@ export function TasksView({
   return (
     <div className="space-y-4">
       <TaskVoiceBar
-        busy={voiceBusy}
+        busy={voiceCommandsBusy}
         emergencyStop={emergencyStop}
-        voiceFeedback={voiceFeedback}
-        onToggleVoiceFeedback={() => setVoiceFeedback((v) => !v)}
-        lastTranscript={lastTranscript}
-        lastResultText={lastResultText}
-        lastError={lastVoiceError}
+        voiceFeedback={voiceCommandsReplyEnabled}
+        onToggleVoiceFeedback={toggleVoiceCommandsReply}
+        lastTranscript={voiceCommandsLastTranscript}
+        lastResultText={voiceCommandsLastResult}
+        lastError={voiceCommandsError}
         onCommandTranscript={executeVoiceCommand}
       />
 

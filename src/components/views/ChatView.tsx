@@ -1,15 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Check,
+  Copy,
   ExternalLink,
+  Mic,
+  MicOff,
   Paperclip,
   Plus,
+  Search,
   Send,
   Volume2,
   X,
 } from 'lucide-react';
+import { SafeMarkdown } from '../SafeMarkdown';
 import { authedFetch } from '../../lib/apiClient';
 import { playStarkCue } from '../../lib/starkSound';
-import { createVoiceAudioController, type VoiceAudioController } from '../../lib/voiceAudio';
+import {
+  createTtsPlaybackController,
+  type TtsApiResponse,
+  type VoiceAudioController,
+} from '../../lib/voiceAudio';
 import { AGENT_CATALOG } from '../../server/agents';
 import { useJarvisStore } from '../../store/useJarvisStore';
 import type {
@@ -95,10 +105,14 @@ export function ChatView({
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [sending, setSending] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [dictating, setDictating] = useState(false);
   const [sourcesByMsg, setSourcesByMsg] = useState<Record<string, GroundingSource[]>>({});
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const audioControllerRef = useRef<VoiceAudioController | null>(null);
+  const recognitionRef = useRef<{ stop: () => void } | null>(null);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
@@ -108,8 +122,111 @@ export function ChatView({
     return () => {
       audioControllerRef.current?.stop();
       audioControllerRef.current = null;
+      recognitionRef.current?.stop();
+      recognitionRef.current = null;
     };
   }, []);
+
+  const handleCopyMessage = async (msg: ChatMessageRecord) => {
+    try {
+      await navigator.clipboard.writeText(msg.content);
+      setCopiedMsgId(msg.id);
+      playStarkCue('nav');
+      window.setTimeout(() => setCopiedMsgId((prev) => (prev === msg.id ? null : prev)), 1500);
+    } catch {
+      pushNotification({
+        title: 'Copy unavailable',
+        message: 'Clipboard access was blocked by the browser.',
+        level: 'warning',
+      });
+    }
+  };
+
+  const handleToggleDictation = () => {
+    if (dictating) {
+      recognitionRef.current?.stop();
+      recognitionRef.current = null;
+      setDictating(false);
+      return;
+    }
+
+    const SpeechRec =
+      typeof window !== 'undefined'
+        ? (window as unknown as {
+            SpeechRecognition?: new () => {
+              continuous: boolean;
+              interimResults: boolean;
+              lang: string;
+              onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
+              onerror: (() => void) | null;
+              onend: (() => void) | null;
+              start: () => void;
+              stop: () => void;
+            };
+            webkitSpeechRecognition?: new () => {
+              continuous: boolean;
+              interimResults: boolean;
+              lang: string;
+              onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
+              onerror: (() => void) | null;
+              onend: (() => void) | null;
+              start: () => void;
+              stop: () => void;
+            };
+          }).SpeechRecognition ||
+          (window as unknown as {
+            webkitSpeechRecognition?: new () => {
+              continuous: boolean;
+              interimResults: boolean;
+              lang: string;
+              onresult: ((ev: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null;
+              onerror: (() => void) | null;
+              onend: (() => void) | null;
+              start: () => void;
+              stop: () => void;
+            };
+          }).webkitSpeechRecognition
+        : undefined;
+
+    if (!SpeechRec) {
+      pushNotification({
+        title: 'Voice dictation unavailable',
+        message: 'This browser does not expose SpeechRecognition. Use the Voice Studio screen instead.',
+        level: 'warning',
+      });
+      return;
+    }
+
+    const rec = new SpeechRec();
+    rec.continuous = false;
+    rec.interimResults = false;
+    rec.lang = 'en-US';
+    rec.onresult = (ev) => {
+      const last = ev.results[ev.results.length - 1];
+      const text = last?.[0]?.transcript?.trim();
+      if (text) {
+        setInput((prev) => (prev ? `${prev} ${text}` : text));
+      }
+    };
+    rec.onerror = () => {
+      setDictating(false);
+      recognitionRef.current = null;
+    };
+    rec.onend = () => {
+      setDictating(false);
+      recognitionRef.current = null;
+    };
+    recognitionRef.current = rec;
+    setDictating(true);
+    playStarkCue('activate');
+    rec.start();
+  };
+
+  const filteredMessages = searchQuery.trim()
+    ? messages.filter((m) =>
+        m.content.toLowerCase().includes(searchQuery.trim().toLowerCase()),
+      )
+    : messages;
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []).slice(0, 3);
@@ -178,25 +295,32 @@ export function ChatView({
     audioControllerRef.current = null;
     setSpeakingMsgId(msg.id);
     try {
-      const data = await authedFetch<{ audioBase64: string }>('/api/voice/tts', {
+      const speakText = msg.content.slice(0, 1800);
+      const data = await authedFetch<TtsApiResponse>('/api/voice/tts', {
         method: 'POST',
         body: JSON.stringify({
-          text: msg.content.slice(0, 1800),
+          text: speakText,
           voiceName: preferredVoice,
           voicePitch,
           voiceSpeed,
         }),
       });
-      const controller = createVoiceAudioController(data.audioBase64, voiceSpeed, {
-        onEnded: () => {
-          audioControllerRef.current = null;
-          setSpeakingMsgId(null);
+      const controller = createTtsPlaybackController(
+        data,
+        speakText,
+        voiceSpeed,
+        voicePitch,
+        {
+          onEnded: () => {
+            audioControllerRef.current = null;
+            setSpeakingMsgId(null);
+          },
+          onError: () => {
+            audioControllerRef.current = null;
+            setSpeakingMsgId(null);
+          },
         },
-        onError: () => {
-          audioControllerRef.current = null;
-          setSpeakingMsgId(null);
-        },
-      });
+      );
       audioControllerRef.current = controller;
       await controller.play();
     } catch (err) {
@@ -211,9 +335,9 @@ export function ChatView({
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 h-[calc(100vh-10.5rem)] min-h-[520px]">
-      {/* Thread Sidebar */}
-      <div className="lg:col-span-3 hud-panel rounded-xl p-4 flex flex-col gap-3 overflow-hidden">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6 h-[calc(100vh-11.5rem)] min-h-[520px]">
+      {/* Thread Sidebar (compact horizontal rail on mobile) */}
+      <div className="lg:col-span-3 hud-panel rounded-xl p-3 lg:p-4 flex flex-col gap-2.5 lg:gap-3 overflow-hidden max-h-40 lg:max-h-none">
         <button
           type="button"
           onClick={() => {
@@ -259,12 +383,23 @@ export function ChatView({
       </div>
 
       {/* Main Conversation Stream */}
-      <div className="lg:col-span-9 hud-panel rounded-xl flex flex-col overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-cyan-500/15 flex flex-wrap items-center justify-between gap-3">
+      <div className="lg:col-span-9 hud-panel rounded-xl flex flex-col overflow-hidden min-h-0">
+        <div className="px-4 py-3 border-b border-cyan-500/15 flex flex-wrap items-center justify-between gap-2.5">
           <div className="text-sm font-semibold text-slate-100">Intelligence Stream</div>
-          <div className="flex items-center gap-2">
-            <label htmlFor="agent-router" className="text-xs text-slate-400">
-              Agent Route:
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search chat..."
+                aria-label="Search messages in conversation"
+                className="w-36 sm:w-44 bg-[#02060D] border border-cyan-500/20 rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+              />
+            </div>
+            <label htmlFor="agent-router" className="hidden sm:inline text-xs text-slate-400">
+              Agent:
             </label>
             <select
               id="agent-router"
@@ -283,20 +418,21 @@ export function ChatView({
         </div>
 
         <div ref={scrollRef} className="flex-1 overflow-y-auto p-5 space-y-5">
-          {messages.length === 0 ? (
+          {filteredMessages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto space-y-2">
               <h3 className="text-base font-semibold text-slate-200">
-                Start a Multimodal Session
+                {searchQuery.trim() ? 'No matching messages' : 'Start a Multimodal Session'}
               </h3>
               <p className="text-sm text-slate-400">
-                Ask JARVIS to plan tasks, research live topics, review screenshots or CSV files, or
-                draft emails and calendar events with confirmation gates.
+                {searchQuery.trim()
+                  ? `No messages matched "${searchQuery.trim()}". Clear the filter to view the full thread.`
+                  : 'Ask JARVIS to plan tasks, research live topics, review screenshots or CSV files, or draft emails and calendar events with confirmation gates.'}
               </p>
             </div>
           ) : (
-            messages.map((msg, idx) => {
+            filteredMessages.map((msg, idx) => {
               const isUser = msg.role === 'user';
-              const isLatestAssistant = !isUser && idx === messages.length - 1;
+              const isLatestAssistant = !isUser && idx === filteredMessages.length - 1 && !searchQuery.trim();
               const sources = isLatestAssistant ? sourcesByMsg.latest || [] : [];
               return (
                 <div
@@ -304,28 +440,47 @@ export function ChatView({
                   className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                 >
                   <div
-                    className={`max-w-3xl rounded-xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
+                    className={`max-w-3xl w-fit rounded-xl px-4 py-3 text-sm leading-relaxed ${
                       isUser
-                        ? 'bg-cyan-500/15 border border-cyan-400/35 text-slate-100'
+                        ? 'bg-cyan-500/15 border border-cyan-400/35 text-slate-100 whitespace-pre-wrap'
                         : 'bg-[#02060D] border border-cyan-500/20 text-slate-200'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-4 mb-1.5 text-xs text-slate-400">
+                    <div className="flex flex-wrap items-center justify-between gap-3 mb-1.5 text-xs text-slate-400">
                       <span>
                         {isUser ? 'You' : msg.agentId.replace('_', ' ')} · {msg.epistemicLabel}
                       </span>
-                      {!isUser && (
+                      <div className="flex items-center gap-2.5">
                         <button
                           type="button"
-                          onClick={() => handleSpeak(msg)}
-                          className="inline-flex items-center gap-1 text-cyan-400 hover:text-cyan-300"
+                          onClick={() => void handleCopyMessage(msg)}
+                          className="inline-flex items-center gap-1 text-slate-400 hover:text-cyan-200"
+                          title="Copy message"
                         >
-                          <Volume2 className="w-3.5 h-3.5" />
-                          {speakingMsgId === msg.id ? 'Speaking...' : 'Read Aloud'}
+                          {copiedMsgId === msg.id ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span className="hidden sm:inline">
+                            {copiedMsgId === msg.id ? 'Copied' : 'Copy'}
+                          </span>
                         </button>
-                      )}
+                        {!isUser && (
+                          <button
+                            type="button"
+                            onClick={() => handleSpeak(msg)}
+                            className="inline-flex items-center gap-1 text-cyan-400 hover:text-cyan-300"
+                          >
+                            <Volume2 className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">
+                              {speakingMsgId === msg.id ? 'Speaking...' : 'Read Aloud'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div>{msg.content}</div>
+                    {isUser ? <div>{msg.content}</div> : <SafeMarkdown content={msg.content} />}
 
                     {sources.length > 0 && (
                       <div className="mt-3 pt-2.5 border-t border-slate-800 space-y-1">
@@ -398,6 +553,20 @@ export function ChatView({
             >
               <Paperclip className="w-4 h-4" />
             </button>
+            <button
+              type="button"
+              onClick={handleToggleDictation}
+              disabled={emergencyStop || sending}
+              title={dictating ? 'Stop voice dictation' : 'Dictate message with microphone'}
+              aria-label={dictating ? 'Stop voice dictation' : 'Dictate message'}
+              className={`p-2.5 rounded-lg border transition-colors shrink-0 ${
+                dictating
+                  ? 'border-rose-400/60 bg-rose-500/20 text-rose-200 animate-pulse'
+                  : 'border-cyan-500/25 text-slate-300 hover:bg-cyan-500/10'
+              }`}
+            >
+              {dictating ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            </button>
             <input
               type="text"
               value={input}
@@ -406,9 +575,11 @@ export function ChatView({
               placeholder={
                 emergencyStop
                   ? 'Emergency stop active — resume operations to chat'
-                  : 'Message JARVIS or drop a file...'
+                  : dictating
+                    ? 'Listening for dictation...'
+                    : 'Message JARVIS or drop a file...'
               }
-              className="flex-1 bg-[#02060D] border border-cyan-500/25 rounded-lg px-4 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+              className="flex-1 min-w-0 bg-[#02060D] border border-cyan-500/25 rounded-lg px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
             />
             <button
               type="submit"

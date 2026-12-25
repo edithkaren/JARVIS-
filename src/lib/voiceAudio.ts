@@ -378,3 +378,200 @@ export function createVoiceAudioController(
 
   return controller;
 }
+
+export interface TtsApiResponse {
+  audioBase64?: string;
+  fallback?: 'browser_tts';
+  reason?: string;
+  cached?: boolean;
+}
+
+/**
+ * Fallback VoiceAudioController backed by browser Web Speech API (`speechSynthesis`)
+ * used seamlessly whenever Gemini TTS quota/rate limits trigger cooldown.
+ */
+export function createBrowserSpeechController(
+  text: string,
+  voiceSpeed: number,
+  voicePitch: number,
+  callbacks?: VoiceAudioCallbacks,
+): VoiceAudioController {
+  let stopped = false;
+  let paused = false;
+  let speaking = false;
+  let currentSpeed = clampVoiceSpeed(voiceSpeed);
+  let utterance: SpeechSynthesisUtterance | null = null;
+  let telemetryTimer: number | null = null;
+  let startedAt = 0;
+  const estDuration = Math.max(1.5, text.trim().split(/\s+/).length / (2.5 * currentSpeed));
+
+  const buildSnapshot = (): SpeechSynthesisPlaybackState => {
+    const elapsed = speaking && startedAt > 0 ? (Date.now() - startedAt) / 1000 : 0;
+    const currentTime = Math.min(estDuration, Math.max(0, elapsed));
+    return {
+      active: !stopped && (speaking || paused),
+      isPlaying: !stopped && speaking && !paused,
+      isPaused: !stopped && paused,
+      currentTime,
+      duration: estDuration,
+      progress: estDuration > 0 ? Math.min(1, currentTime / estDuration) : 0,
+      playbackRate: currentSpeed,
+    };
+  };
+
+  const stopTelemetry = () => {
+    if (telemetryTimer !== null) {
+      window.clearInterval(telemetryTimer);
+      telemetryTimer = null;
+    }
+    useJarvisStore.getState().resetAudioTelemetry();
+  };
+
+  const emitProgress = () => {
+    const snap = buildSnapshot();
+    if (activeController === controller) {
+      latestPlaybackState = snap;
+      notifyPlaybackListeners();
+    }
+    callbacks?.onProgress?.(snap);
+  };
+
+  const startTelemetry = () => {
+    stopTelemetry();
+    telemetryTimer = window.setInterval(() => {
+      if (stopped || paused || !speaking) return;
+      const t = Date.now() / 180;
+      const bands = Array.from({ length: 16 }, (_, idx) => {
+        const wave = 0.28 + 0.34 * Math.abs(Math.sin(t + idx * 0.45));
+        return Math.min(1, wave);
+      });
+      const avg = bands.reduce((sum, v) => sum + v, 0) / bands.length;
+      useJarvisStore.getState().setAudioTelemetry(bands, avg, 420);
+      emitProgress();
+    }, 80);
+  };
+
+  const cleanup = () => {
+    speaking = false;
+    paused = false;
+    stopTelemetry();
+    if (activeController === controller) {
+      activeController = null;
+      latestPlaybackState = { ...IDLE_PLAYBACK_STATE };
+      notifyPlaybackListeners();
+    }
+  };
+
+  const controller: VoiceAudioController = {
+    play: async () => {
+      if (stopped) return;
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        cleanup();
+        callbacks?.onEnded?.();
+        return;
+      }
+
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore cancel errors
+      }
+
+      const u = new SpeechSynthesisUtterance(text);
+      const normalizedPitch = 1 + (clampVoicePitch(voicePitch) / 6) * 0.35;
+      u.rate = currentSpeed;
+      u.pitch = Math.max(0.5, Math.min(1.6, normalizedPitch));
+      u.lang = 'en-US';
+
+      const voices = window.speechSynthesis.getVoices();
+      const preferred = voices.find((v) => /en[-_](GB|US)/i.test(v.lang)) || voices[0];
+      if (preferred) {
+        u.voice = preferred;
+      }
+
+      utterance = u;
+      activeController = controller;
+      speaking = true;
+      paused = false;
+      startedAt = Date.now();
+      startTelemetry();
+      emitProgress();
+
+      u.onend = () => {
+        cleanup();
+        if (!stopped) callbacks?.onEnded?.();
+      };
+      u.onerror = () => {
+        cleanup();
+        if (!stopped) callbacks?.onEnded?.();
+      };
+
+      window.speechSynthesis.speak(u);
+    },
+    pause: () => {
+      if (stopped || !speaking) return;
+      paused = true;
+      try {
+        window.speechSynthesis.pause();
+      } catch {
+        // ignore
+      }
+      useJarvisStore.getState().resetAudioTelemetry();
+      emitProgress();
+    },
+    resume: async () => {
+      if (stopped || !paused) return;
+      paused = false;
+      try {
+        window.speechSynthesis.resume();
+      } catch {
+        // ignore
+      }
+      emitProgress();
+    },
+    togglePlayPause: async () => {
+      if (paused) {
+        await controller.resume();
+      } else {
+        controller.pause();
+      }
+    },
+    seek: () => {
+      // Browser speechSynthesis does not support seeking
+    },
+    setPlaybackRate: (rate: number) => {
+      currentSpeed = clampVoiceSpeed(rate);
+      if (utterance) utterance.rate = currentSpeed;
+      emitProgress();
+    },
+    stop: () => {
+      stopped = true;
+      try {
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+        }
+      } catch {
+        // ignore
+      }
+      cleanup();
+    },
+    getAnalyser: () => null,
+    getSnapshot: buildSnapshot,
+  };
+
+  return controller;
+}
+
+export function createTtsPlaybackController(
+  res: TtsApiResponse,
+  text: string,
+  voiceSpeed: number,
+  voicePitch: number,
+  callbacks?: VoiceAudioCallbacks,
+): VoiceAudioController {
+  if (res.audioBase64 && res.audioBase64.length > 0) {
+    return createVoiceAudioController(res.audioBase64, voiceSpeed, callbacks);
+  }
+  return createBrowserSpeechController(text, voiceSpeed, voicePitch, callbacks);
+}
+

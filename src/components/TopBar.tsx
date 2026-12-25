@@ -3,8 +3,10 @@ import {
   Bell,
   Command,
   Keyboard,
+  Lock,
   LogOut,
   Mic,
+  MicOff,
   OctagonAlert,
   Play,
   Settings,
@@ -22,6 +24,7 @@ interface TopBarProps {
   onQuickCommand?: (prompt: string) => Promise<void>;
   onOpenCommandPalette?: () => void;
   onOpenShortcuts?: () => void;
+  onLockJarvis?: () => void;
 }
 
 const TOP_NAV_LINKS: Array<{ id: NavScreen; label: string }> = [
@@ -38,6 +41,7 @@ export function TopBar({
   onSignOut,
   onOpenCommandPalette,
   onOpenShortcuts,
+  onLockJarvis,
 }: TopBarProps) {
   const activeScreen = useJarvisStore((s) => s.activeScreen);
   const setActiveScreen = useJarvisStore((s) => s.setActiveScreen);
@@ -46,6 +50,11 @@ export function TopBar({
   const coreState = useJarvisStore((s) => s.coreState);
   const notifications = useJarvisStore((s) => s.notifications);
   const dismissNotification = useJarvisStore((s) => s.dismissNotification);
+  const voiceCommandsEnabled = useJarvisStore((s) => s.voiceCommandsEnabled);
+  const voiceCommandsListening = useJarvisStore((s) => s.voiceCommandsListening);
+  const voiceCommandsBusy = useJarvisStore((s) => s.voiceCommandsBusy);
+  const voiceCommandsPausedReason = useJarvisStore((s) => s.voiceCommandsPausedReason);
+  const setVoiceCommandsEnabled = useJarvisStore((s) => s.setVoiceCommandsEnabled);
 
   const [now, setNow] = useState(() => new Date());
   const [notifOpen, setNotifOpen] = useState(false);
@@ -174,6 +183,57 @@ export function TopBar({
           <span className="text-slate-300 max-w-[90px] truncate">{operatorName}</span>
         </div>
 
+        <button
+          type="button"
+          disabled={emergencyStop}
+          onClick={() => {
+            playStarkCue(voiceCommandsEnabled ? 'nav' : 'activate');
+            setVoiceCommandsEnabled(!voiceCommandsEnabled);
+          }}
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 ${
+            voiceCommandsEnabled
+              ? voiceCommandsBusy || voiceCommandsPausedReason === 'speaking'
+                ? 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                : voiceCommandsListening
+                  ? 'border-emerald-400/55 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 shadow-[0_0_14px_-4px_rgba(52,211,153,0.55)]'
+                  : 'border-cyan-400/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20'
+              : 'border-cyan-500/20 bg-[#030B18] text-slate-400 hover:text-cyan-200 hover:border-cyan-400/40'
+          }`}
+          title={
+            voiceCommandsEnabled
+              ? voiceCommandsPausedReason === 'speaking'
+                ? 'Voice commands paused while JARVIS speaks (click to mute)'
+                : voiceCommandsPausedReason === 'voice_studio'
+                  ? 'Paused inside AI Voice Studio (click to mute)'
+                  : voiceCommandsBusy
+                    ? 'Processing voice command...'
+                    : 'Hands-free task voice commands active (click to pause)'
+              : 'Enable hands-free task voice commands'
+          }
+          aria-pressed={voiceCommandsEnabled}
+        >
+          {voiceCommandsEnabled ? (
+            <span
+              aria-hidden="true"
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                voiceCommandsBusy || voiceCommandsPausedReason === 'speaking'
+                  ? 'bg-amber-300 animate-pulse'
+                  : voiceCommandsListening
+                    ? 'bg-emerald-400 animate-pulse'
+                    : 'bg-cyan-300'
+              }`}
+            />
+          ) : null}
+          {voiceCommandsEnabled ? (
+            <Mic className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <MicOff className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span className="hidden lg:inline">
+            {voiceCommandsEnabled ? 'Voice On' : 'Voice Off'}
+          </span>
+        </button>
+
         {onOpenCommandPalette && (
           <button
             type="button"
@@ -186,7 +246,6 @@ export function TopBar({
           >
             <Command className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
             <span className="hidden sm:inline">Command</span>
-            <Mic className="w-3 h-3 text-emerald-400 shrink-0" />
           </button>
         )}
 
@@ -260,6 +319,21 @@ export function TopBar({
             </div>
           )}
         </div>
+
+        {onLockJarvis && (
+          <button
+            type="button"
+            onClick={() => {
+              playStarkCue('nav');
+              onLockJarvis();
+            }}
+            title="Lock & Return to Wake Screen"
+            aria-label="Lock and return to wake screen"
+            className="p-1.5 rounded-lg border border-cyan-500/20 bg-[#030B18] text-slate-300 hover:text-amber-300 hover:border-amber-400/45 transition-colors"
+          >
+            <Lock className="w-4 h-4" />
+          </button>
+        )}
 
         <button
           type="button"

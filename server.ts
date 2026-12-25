@@ -13,6 +13,15 @@ import { cosineSimilarity, generateEmbedding } from './src/server/embeddings.ts'
 import { generateContentResilient, MODELS, parseGeminiError, ttsAi } from './src/server/gemini.ts';
 import { orchestrateJarvisTurn, runResearchQuery } from './src/server/intelligence.ts';
 import { fetchLiveTrendingNews } from './src/server/liveFeed.ts';
+import { fetchIndiaRadarTrends } from './src/server/indiaTrends.ts';
+import {
+  fetchGlobalAerosolData,
+  fetchGlobalCitiesAqi,
+  fetchGlobalSynopticData,
+  fetchSatelliteRadarManifest,
+  fetchWeatherForecast,
+} from './src/server/weatherForecast.ts';
+import { fetchWorldRadarTrends } from './src/server/worldTrends.ts';
 import { executeInSandbox, validateExternalUrl } from './src/server/sandbox.ts';
 import {
   acknowledgeAutomationRuns,
@@ -31,7 +40,14 @@ import {
   parseTaskVoiceCommand,
   type CompactTaskSnapshot,
 } from './src/server/taskVoice.ts';
-import type { AgentId, ChatAttachment, LiveFeedCategory } from './src/types/jarvis.ts';
+import type {
+  AgentId,
+  ChatAttachment,
+  LiveFeedCategory,
+  IndiaZone,
+  WorldTrendCategory,
+  WorldTrendRegion,
+} from './src/types/jarvis.ts';
 
 function handleAiError(res: Response, contextLabel: string, error: unknown): void {
   const parsed = parseGeminiError(error);
@@ -470,7 +486,12 @@ async function startServer() {
     }
   });
 
-  // Voice: Text-to-Speech (gemini-3.8-flash-lite-tts via v1beta)
+  // Voice: Text-to-Speech (gemini-3.8-flash-lite-tts via v1beta) with cache & quota cooldown fallback
+  const TTS_CACHE_MAX = 40;
+  const TTS_QUOTA_COOLDOWN_MS = 90_000;
+  const ttsAudioCache = new Map<string, string>();
+  let ttsCooldownUntil = 0;
+
   app.post('/api/voice/tts', async (req: AuthRequest, res) => {
     try {
       const text = String(req.body?.text || '').trim().slice(0, 2500);
@@ -490,6 +511,37 @@ async function startServer() {
 
       if (!text) {
         res.status(400).json({ error: 'Text is required for speech synthesis.' });
+        return;
+      }
+
+      const appliedProfile = {
+        voiceName: selectedVoice,
+        voicePitch,
+        voiceSpeed,
+      };
+
+      const cacheKey = `${selectedVoice}|${voicePitch}|${voiceSpeed}|${text}`;
+      const cachedAudio = ttsAudioCache.get(cacheKey);
+      if (cachedAudio) {
+        // Refresh LRU position
+        ttsAudioCache.delete(cacheKey);
+        ttsAudioCache.set(cacheKey, cachedAudio);
+        res.json({
+          audioBase64: cachedAudio,
+          mimeType: 'audio/wav',
+          cached: true,
+          appliedProfile,
+        });
+        return;
+      }
+
+      if (Date.now() < ttsCooldownUntil) {
+        res.json({
+          audioBase64: '',
+          fallback: 'browser_tts',
+          reason: 'quota_cooldown',
+          appliedProfile,
+        });
         return;
       }
 
@@ -543,20 +595,37 @@ async function startServer() {
       const base64Audio =
         response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
       if (!base64Audio) {
-        res.status(502).json({ error: 'Speech synthesizer returned no audio payload.' });
+        res.json({
+          audioBase64: '',
+          fallback: 'browser_tts',
+          reason: 'empty_payload',
+          appliedProfile,
+        });
         return;
+      }
+
+      ttsAudioCache.set(cacheKey, base64Audio);
+      if (ttsAudioCache.size > TTS_CACHE_MAX) {
+        const oldestKey = ttsAudioCache.keys().next().value;
+        if (oldestKey) ttsAudioCache.delete(oldestKey);
       }
 
       res.json({
         audioBase64: base64Audio,
         mimeType: 'audio/wav',
-        appliedProfile: {
-          voiceName: selectedVoice,
-          voicePitch,
-          voiceSpeed,
-        },
+        appliedProfile,
       });
     } catch (error) {
+      const parsed = parseGeminiError(error);
+      if (parsed.isQuotaError || parsed.status === 503) {
+        ttsCooldownUntil = Date.now() + TTS_QUOTA_COOLDOWN_MS;
+        res.json({
+          audioBase64: '',
+          fallback: 'browser_tts',
+          reason: parsed.isQuotaError ? 'quota_cooldown' : 'service_unavailable',
+        });
+        return;
+      }
       handleAiError(res, 'TTS error', error);
     }
   });
@@ -673,6 +742,181 @@ async function startServer() {
       res.json(feed);
     } catch (error) {
       handleAiError(res, 'Live feed news error', error);
+    }
+  });
+
+  // World Radar: Live Global Trending Tech, Business Summits, Competitions, Startups & Tech Fests
+  app.get('/api/world-radar/trends', async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    if (emergencyHaltedUsers.has(uid)) {
+      res.status(423).json({ error: 'Emergency stop is active.' });
+      return;
+    }
+
+    const rawCategory = String(req.query.category || 'all').trim();
+    const validCategories = new Set<WorldTrendCategory>([
+      'all',
+      'trending_tech',
+      'business_summit',
+      'competition',
+      'startup',
+      'tech_fest',
+    ]);
+    const category: WorldTrendCategory = validCategories.has(rawCategory as WorldTrendCategory)
+      ? (rawCategory as WorldTrendCategory)
+      : 'all';
+
+    const rawRegion = String(req.query.region || 'global').trim();
+    const validRegions = new Set<WorldTrendRegion>(['global', 'americas', 'emea', 'apac']);
+    const region: WorldTrendRegion = validRegions.has(rawRegion as WorldTrendRegion)
+      ? (rawRegion as WorldTrendRegion)
+      : 'global';
+
+    const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+
+    try {
+      const data = await fetchWorldRadarTrends(category, region, forceRefresh);
+      res.json(data);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Unable to load live global trends.';
+      console.error('World radar trends error:', msg);
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // World Radar: Live India City-by-City Trending Map & Data (20 major cities + live weather)
+  app.get('/api/world-radar/india-trends', async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    if (emergencyHaltedUsers.has(uid)) {
+      res.status(423).json({ error: 'Emergency stop is active.' });
+      return;
+    }
+
+    const rawZone = String(req.query.zone || 'all').trim();
+    const validZones = new Set<IndiaZone>([
+      'all',
+      'north',
+      'south',
+      'west',
+      'east',
+      'central',
+      'northeast',
+    ]);
+    const zone: IndiaZone = validZones.has(rawZone as IndiaZone) ? (rawZone as IndiaZone) : 'all';
+    const cityId = String(req.query.city || '').trim().toLowerCase() || undefined;
+    const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+
+    try {
+      const data = await fetchIndiaRadarTrends({ zone, cityId, forceRefresh });
+      res.json(data);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Unable to load live India city trends.';
+      console.error('India radar trends error:', msg);
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // World Radar: Real-Time Weather Forecast, Air Quality & Atmospheric Risk Predictor
+  app.get('/api/world-radar/weather', async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    if (emergencyHaltedUsers.has(uid)) {
+      res.status(423).json({ error: 'Emergency stop is active.' });
+      return;
+    }
+
+    const lat = Number(req.query.lat);
+    const lon = Number(req.query.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+      res.status(400).json({ error: 'Valid numeric lat (-90..90) and lon (-180..180) are required.' });
+      return;
+    }
+
+    const label = String(req.query.label || '').trim().slice(0, 80);
+    const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+
+    try {
+      const data = await fetchWeatherForecast(lat, lon, label, forceRefresh);
+      res.json(data);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Unable to fetch live weather forecast.';
+      console.error('Weather forecast error:', msg);
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // World Radar: Live RainViewer Satellite & Precipitation Radar Frames Manifest
+  app.get('/api/world-radar/radar-frames', async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    if (emergencyHaltedUsers.has(uid)) {
+      res.status(423).json({ error: 'Emergency stop is active.' });
+      return;
+    }
+
+    const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+    try {
+      const data = await fetchSatelliteRadarManifest(forceRefresh);
+      res.json(data);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Unable to load live satellite radar frames.';
+      console.error('Satellite radar frames error:', msg);
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // World Radar: Global Cities Live Air Quality Index (AQI) & Pollutant Telemetry
+  app.get('/api/world-radar/global-aqi', async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    if (emergencyHaltedUsers.has(uid)) {
+      res.status(423).json({ error: 'Emergency stop is active.' });
+      return;
+    }
+
+    const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+    try {
+      const data = await fetchGlobalCitiesAqi(forceRefresh);
+      res.json(data);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Unable to load global AQI telemetry.';
+      console.error('Global AQI error:', msg);
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // World Radar: Global Synoptic Wind Vectors, MSL Pressure Isobars, Severity Warnings & Storm Tracks
+  app.get('/api/world-radar/synoptic', async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    if (emergencyHaltedUsers.has(uid)) {
+      res.status(423).json({ error: 'Emergency stop is active.' });
+      return;
+    }
+
+    const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+    try {
+      const data = await fetchGlobalSynopticData(forceRefresh);
+      res.json(data);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Unable to load global synoptic weather grid.';
+      console.error('Global synoptic error:', msg);
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // World Radar: 3D Atmospheric Aerosol Optical Depth (AOD), Mineral Dust & Particulate Grid
+  app.get('/api/world-radar/aerosols', async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    if (emergencyHaltedUsers.has(uid)) {
+      res.status(423).json({ error: 'Emergency stop is active.' });
+      return;
+    }
+
+    const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+    try {
+      const data = await fetchGlobalAerosolData(forceRefresh);
+      res.json(data);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Unable to load global aerosol telemetry.';
+      console.error('Global aerosol error:', msg);
+      res.status(502).json({ error: msg });
     }
   });
 

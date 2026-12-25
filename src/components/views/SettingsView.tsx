@@ -19,11 +19,12 @@ import { playStarkCue, type StarkCueType } from '../../lib/starkSound';
 import {
   clampVoicePitch,
   clampVoiceSpeed,
-  createVoiceAudioController,
+  createTtsPlaybackController,
   DEFAULT_VOICE_PITCH,
   DEFAULT_VOICE_SPEED,
   formatPitchLabel,
   formatSpeedLabel,
+  type TtsApiResponse,
   type VoiceAudioController,
 } from '../../lib/voiceAudio';
 import {
@@ -162,7 +163,7 @@ export function SettingsView({
     setPreviewBusy(true);
     try {
       const sampleText = `JARVIS real-time voice synthesis online. ${preferredVoice} profile calibrated at ${voiceSpeed.toFixed(2)} speed.`;
-      const data = await authedFetch<{ audioBase64: string }>('/api/voice/tts', {
+      const data = await authedFetch<TtsApiResponse>('/api/voice/tts', {
         method: 'POST',
         body: JSON.stringify({
           text: sampleText,
@@ -176,18 +177,24 @@ export function SettingsView({
       setIsPreviewPlaying(true);
       setCoreState('speaking');
 
-      const controller = createVoiceAudioController(data.audioBase64, voiceSpeed, {
-        onEnded: () => {
-          previewControllerRef.current = null;
-          setIsPreviewPlaying(false);
-          setCoreState(emergencyStop ? 'halted' : 'idle');
+      const controller = createTtsPlaybackController(
+        data,
+        sampleText,
+        voiceSpeed,
+        voicePitch,
+        {
+          onEnded: () => {
+            previewControllerRef.current = null;
+            setIsPreviewPlaying(false);
+            setCoreState(emergencyStop ? 'halted' : 'idle');
+          },
+          onError: () => {
+            previewControllerRef.current = null;
+            setIsPreviewPlaying(false);
+            setCoreState(emergencyStop ? 'halted' : 'idle');
+          },
         },
-        onError: () => {
-          previewControllerRef.current = null;
-          setIsPreviewPlaying(false);
-          setCoreState(emergencyStop ? 'halted' : 'idle');
-        },
-      });
+      );
       previewControllerRef.current = controller;
       await controller.play();
     } catch (err) {
@@ -904,7 +911,7 @@ export function SettingsView({
           </button>
         </div>
 
-        <WakeCalibrationSliders />
+        <WakeCalibrationSliders showMicToggle />
       </section>
 
       {/* Google Sign-In & Session Control */}

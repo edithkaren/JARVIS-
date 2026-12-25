@@ -1,5 +1,16 @@
 import { useState } from 'react';
-import { Calendar, FolderOpen, Mail, RefreshCw, Send, ShieldAlert } from 'lucide-react';
+import {
+  Calendar,
+  CheckSquare,
+  FolderOpen,
+  Mail,
+  MessageSquare,
+  RefreshCw,
+  Reply,
+  Send,
+  ShieldAlert,
+  Sparkles,
+} from 'lucide-react';
 import { authedFetch } from '../../lib/apiClient';
 import { playStarkCue } from '../../lib/starkSound';
 import { useJarvisStore } from '../../store/useJarvisStore';
@@ -31,6 +42,8 @@ interface DriveFile {
 interface IntegrationsViewProps {
   onConnectWorkspace: () => Promise<void>;
   onResetGoogleSignIn: () => Promise<void>;
+  onSendToChat?: (prompt: string) => void;
+  onCreateTask?: (title: string, description: string) => Promise<void>;
 }
 
 const EXTERNAL_CATALOG = [
@@ -46,6 +59,8 @@ const EXTERNAL_CATALOG = [
 export function IntegrationsView({
   onConnectWorkspace,
   onResetGoogleSignIn,
+  onSendToChat,
+  onCreateTask,
 }: IntegrationsViewProps) {
   const workspaceAuthorized = useJarvisStore((s) => s.workspaceAuthorized);
   const setPendingAction = useJarvisStore((s) => s.setPendingAction);
@@ -249,20 +264,41 @@ export function IntegrationsView({
       {tab === 'gmail' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-7 hud-panel rounded-xl p-5 space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-slate-100">Inbox Messages</h3>
-              <button
-                type="button"
-                disabled={!workspaceAuthorized || loading}
-                onClick={() => {
-                  playStarkCue('activate');
-                  void loadGmail();
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-cyan-500/25 rounded-lg text-slate-200 hover:bg-cyan-500/10 disabled:opacity-40"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                {loading ? 'Loading...' : 'Sync Gmail'}
-              </button>
+              <div className="flex items-center gap-2">
+                {onSendToChat && emails.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playStarkCue('activate');
+                      const digest = emails
+                        .slice(0, 8)
+                        .map((m) => `- From ${m.from} | Subject: ${m.subject} | ${m.snippet}`)
+                        .join('\n');
+                      onSendToChat(
+                        `Triage these recent Gmail messages by urgency, list action items, and draft short reply ideas:\n\n${digest}`,
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-amber-400/40 bg-amber-500/12 rounded-lg text-amber-200 hover:bg-amber-500/20"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Triage All
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={!workspaceAuthorized || loading}
+                  onClick={() => {
+                    playStarkCue('activate');
+                    void loadGmail();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-cyan-500/25 rounded-lg text-slate-200 hover:bg-cyan-500/10 disabled:opacity-40"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  {loading ? 'Loading...' : 'Sync Gmail'}
+                </button>
+              </div>
             </div>
             {emails.length === 0 ? (
               <p className="text-xs text-slate-400 py-8 text-center">
@@ -272,15 +308,67 @@ export function IntegrationsView({
               </p>
             ) : (
               <div className="divide-y divide-slate-800/80">
-                {emails.map((m) => (
-                  <div key={m.id} className="py-3 space-y-1">
-                    <div className="text-sm font-medium text-slate-100">{m.subject}</div>
-                    <div className="text-xs text-slate-400">
-                      {m.from} · {m.date}
+                {emails.map((m) => {
+                  const emailMatch = m.from.match(/<([^>]+)>/);
+                  const replyAddr = emailMatch ? emailMatch[1] : m.from;
+                  return (
+                    <div key={m.id} className="py-3 space-y-2">
+                      <div className="space-y-0.5">
+                        <div className="text-sm font-medium text-slate-100">{m.subject}</div>
+                        <div className="text-xs text-slate-400">
+                          {m.from} · {m.date}
+                        </div>
+                        <p className="text-xs text-slate-400 line-clamp-2">{m.snippet}</p>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playStarkCue('nav');
+                            setTo(replyAddr);
+                            setSubject(m.subject.startsWith('Re:') ? m.subject : `Re: ${m.subject}`);
+                            setBody(`Hi,\n\nRegarding "${m.subject}" — `);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-cyan-500/25 bg-[#02060D] text-cyan-200 hover:bg-cyan-500/10"
+                        >
+                          <Reply className="w-3 h-3" />
+                          Draft Reply
+                        </button>
+                        {onSendToChat && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              playStarkCue('activate');
+                              onSendToChat(
+                                `Summarize this email and suggest a concise professional reply:\nFrom: ${m.from}\nSubject: ${m.subject}\nSnippet: ${m.snippet}`,
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-cyan-500/20 bg-[#02060D] text-slate-300 hover:border-cyan-400/45 hover:text-cyan-200"
+                          >
+                            <MessageSquare className="w-3 h-3" />
+                            Summarize
+                          </button>
+                        )}
+                        {onCreateTask && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              playStarkCue('confirm');
+                              void onCreateTask(
+                                `Reply: ${m.subject}`,
+                                `From ${m.from} (${m.date}) — ${m.snippet}`,
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-emerald-500/25 bg-[#02060D] text-emerald-200 hover:bg-emerald-500/10"
+                          >
+                            <CheckSquare className="w-3 h-3" />
+                            Add Task
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <p className="text-xs text-slate-400 line-clamp-2">{m.snippet}</p>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -351,16 +439,48 @@ export function IntegrationsView({
               </p>
             ) : (
               <div className="divide-y divide-slate-800/80">
-                {events.map((ev) => (
-                  <div key={ev.id} className="py-3 space-y-0.5">
-                    <div className="text-sm font-medium text-slate-100">
-                      {ev.summary || '(Untitled Event)'}
+                {events.map((ev) => {
+                  const title = ev.summary || '(Untitled Event)';
+                  const when = ev.start?.dateTime || ev.start?.date || 'Unscheduled';
+                  return (
+                    <div key={ev.id} className="py-3 space-y-2">
+                      <div className="space-y-0.5">
+                        <div className="text-sm font-medium text-slate-100">{title}</div>
+                        <div className="text-xs font-mono text-slate-400">{when}</div>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {onSendToChat && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              playStarkCue('activate');
+                              onSendToChat(
+                                `Prepare a sharp meeting prep brief, key talking points, and checklist for "${title}" scheduled at ${when}.`,
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-cyan-500/20 bg-[#02060D] text-cyan-200 hover:bg-cyan-500/10"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            Prep Brief
+                          </button>
+                        )}
+                        {onCreateTask && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              playStarkCue('confirm');
+                              void onCreateTask(`Prep: ${title}`, `Scheduled for ${when}`);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-emerald-500/25 bg-[#02060D] text-emerald-200 hover:bg-emerald-500/10"
+                          >
+                            <CheckSquare className="w-3 h-3" />
+                            Add Task
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="text-xs font-mono text-slate-400">
-                      {ev.start?.dateTime || ev.start?.date || 'Unscheduled'}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

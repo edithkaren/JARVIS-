@@ -357,3 +357,332 @@ export interface LiveFeedNewsResponse {
   cached: boolean;
   durationMs: number;
 }
+
+export type WorldTrendCategory =
+  | 'all'
+  | 'trending_tech'
+  | 'business_summit'
+  | 'competition'
+  | 'startup'
+  | 'tech_fest';
+
+export type WorldTrendRegion = 'global' | 'americas' | 'emea' | 'apac';
+
+export interface WorldTrendEvent {
+  id: string;
+  title: string;
+  summary: string;
+  category: Exclude<WorldTrendCategory, 'all'>;
+  locationName: string;
+  country: string;
+  region: Exclude<WorldTrendRegion, 'global'>;
+  lat: number;
+  lon: number;
+  sourceName: string;
+  publishedLabel: string;
+  publishedAtMs?: number;
+  url: string;
+  tag: string;
+  exactGeo: boolean;
+}
+
+export interface WorldTrendsResponse {
+  category: WorldTrendCategory;
+  region: WorldTrendRegion;
+  events: WorldTrendEvent[];
+  counts: Record<Exclude<WorldTrendCategory, 'all'>, number>;
+  fetchedAt: number;
+  cached: boolean;
+  durationMs: number;
+}
+
+export type IndiaZone =
+  | 'all'
+  | 'north'
+  | 'south'
+  | 'west'
+  | 'east'
+  | 'central'
+  | 'northeast';
+
+export type IndiaTrendCategory =
+  | 'all'
+  | 'trending'
+  | 'tech_startup'
+  | 'business'
+  | 'events'
+  | 'civic';
+
+export interface IndiaCityWeather {
+  tempC: number;
+  humidityPercent: number;
+  windKmh: number;
+  weatherCode: number;
+  condition: string;
+}
+
+export interface IndiaCityTrendItem {
+  id: string;
+  cityId: string;
+  cityName: string;
+  state: string;
+  title: string;
+  summary: string;
+  category: Exclude<IndiaTrendCategory, 'all'>;
+  sourceName: string;
+  publishedLabel: string;
+  publishedAtMs: number;
+  url: string;
+  tag: string;
+}
+
+export interface IndiaCityLiveSummary {
+  id: string;
+  code: string;
+  name: string;
+  state: string;
+  zone: Exclude<IndiaZone, 'all'>;
+  lat: number;
+  lon: number;
+  specialty: string;
+  trendCount: number;
+  topHeadline: string;
+  topCategory: Exclude<IndiaTrendCategory, 'all'>;
+  topSource: string;
+  topPublishedLabel: string;
+  topTag: string;
+  heatScore: number;
+  weather: IndiaCityWeather | null;
+  trends: IndiaCityTrendItem[];
+}
+
+export interface IndiaTrendsResponse {
+  cities: IndiaCityLiveSummary[];
+  zone: IndiaZone;
+  totalTrends: number;
+  categoryCounts: Record<Exclude<IndiaTrendCategory, 'all'>, number>;
+  fetchedAt: number;
+  cached: boolean;
+  durationMs: number;
+  focusedCityId?: string;
+}
+
+export type WeatherRiskLevel = 'nominal' | 'advisory' | 'watch' | 'warning';
+
+export interface WeatherCurrentSnapshot {
+  tempC: number;
+  feelsLikeC: number;
+  humidityPercent: number;
+  windKmh: number;
+  gustKmh: number;
+  windDirDeg: number;
+  pressureHpa: number;
+  cloudCoverPercent: number;
+  precipMm: number;
+  uvIndex: number;
+  weatherCode: number;
+  condition: string;
+  isDay: boolean;
+}
+
+export interface WeatherHourlyPoint {
+  time: string;
+  hourLabel: string;
+  tempC: number;
+  feelsLikeC: number;
+  precipProb: number;
+  precipMm: number;
+  windKmh: number;
+  gustKmh: number;
+  cloudCover: number;
+  humidity: number;
+  pressureHpa: number;
+  weatherCode: number;
+  condition: string;
+}
+
+export interface WeatherDailyPoint {
+  date: string;
+  dayLabel: string;
+  tempMaxC: number;
+  tempMinC: number;
+  precipProbMax: number;
+  precipSumMm: number;
+  uvIndexMax: number;
+  windMaxKmh: number;
+  sunrise: string;
+  sunset: string;
+  weatherCode: number;
+  condition: string;
+}
+
+export interface WeatherAirQuality {
+  usAqi: number;
+  europeanAqi: number;
+  pm25: number;
+  pm10: number;
+  co: number;
+  no2: number;
+  so2: number;
+  o3: number;
+  dust: number;
+  dominantPollutant: string;
+  label: string;
+}
+
+export interface WeatherPastHourlyPoint extends WeatherHourlyPoint {
+  usAqi?: number;
+  pm25?: number;
+  pm10?: number;
+}
+
+export interface GlobalCityAqiRecord {
+  id: string;
+  code: string;
+  name: string;
+  country: string;
+  lat: number;
+  lon: number;
+  airQuality: WeatherAirQuality;
+}
+
+export interface GlobalAqiResponse {
+  cities: GlobalCityAqiRecord[];
+  fetchedAt: number;
+  cached: boolean;
+}
+
+export interface WeatherPredictorInsight {
+  riskLevel: WeatherRiskLevel;
+  headline: string;
+  summary: string;
+  pressureTrend: 'rising' | 'steady' | 'falling';
+  pressureDeltaHpa: number;
+  nextRainWindow: string | null;
+  peakWindKmh: number;
+  peakTempC: number;
+  advisories: string[];
+}
+
+export interface WeatherForecastResponse {
+  locationLabel: string;
+  lat: number;
+  lon: number;
+  timezone: string;
+  current: WeatherCurrentSnapshot;
+  airQuality: WeatherAirQuality | null;
+  hourly: WeatherHourlyPoint[];
+  pastHourly24h: WeatherPastHourlyPoint[];
+  daily: WeatherDailyPoint[];
+  predictor: WeatherPredictorInsight;
+  fetchedAt: number;
+  cached: boolean;
+}
+
+export interface RainViewerFrame {
+  time: number;
+  path: string;
+  label: string;
+  isNowcast: boolean;
+}
+
+export interface SatelliteRadarManifest {
+  host: string;
+  radarFrames: RainViewerFrame[];
+  satelliteFrames: RainViewerFrame[];
+  fetchedAt: number;
+  cached: boolean;
+}
+
+export type WeatherSeverityLevel = 'advisory' | 'watch' | 'warning' | 'extreme';
+
+export interface StormTrackPoint {
+  hourOffset: number;
+  label: string;
+  lat: number;
+  lon: number;
+  pressureHpa: number;
+  maxWindKmh: number;
+  coneRadiusKm: number;
+}
+
+export interface MeteorologicalSeverityAlert {
+  id: string;
+  title: string;
+  region: string;
+  lat: number;
+  lon: number;
+  severity: WeatherSeverityLevel;
+  category: 'storm_cyclone' | 'gale_wind' | 'thunderstorm' | 'heavy_rain' | 'pressure_drop';
+  summary: string;
+  pressureHpa: number;
+  pressureDelta12h: number;
+  windKmh: number;
+  gustKmh: number;
+  precipMm: number;
+  weatherCode: number;
+  trackProjection: StormTrackPoint[];
+}
+
+export interface SynopticGridPoint {
+  lat: number;
+  lon: number;
+  pressureMslHpa: number;
+  pressureDelta12h: number;
+  windKmh: number;
+  windDirDeg: number;
+  gustKmh: number;
+  precipMm: number;
+  weatherCode: number;
+}
+
+export interface GlobalSynopticResponse {
+  gridLats: number[];
+  gridLons: number[];
+  points: SynopticGridPoint[];
+  alerts: MeteorologicalSeverityAlert[];
+  highPressureCenters: Array<{ lat: number; lon: number; pressureHpa: number }>;
+  lowPressureCenters: Array<{ lat: number; lon: number; pressureHpa: number }>;
+  minPressureHpa: number;
+  maxPressureHpa: number;
+  maxGustKmh: number;
+  fetchedAt: number;
+  cached: boolean;
+}
+
+export type AerosolMetricMode = 'aod' | 'pm25' | 'dust' | 'pm10';
+
+export interface AerosolGridPoint {
+  id: string;
+  lat: number;
+  lon: number;
+  region: string;
+  aod: number;
+  pm25: number;
+  pm10: number;
+  dust: number;
+  co: number;
+  usAqi: number;
+}
+
+export interface GlobalAerosolResponse {
+  points: AerosolGridPoint[];
+  hotspots: AerosolGridPoint[];
+  maxAod: number;
+  avgAod: number;
+  maxPm25: number;
+  maxPm10: number;
+  maxDust: number;
+  fetchedAt: number;
+  cached: boolean;
+}
+
+export interface SimulatedLightningFlash {
+  id: string;
+  lat: number;
+  lon: number;
+  createdAt: number;
+  peakKa: number;
+  intensity: number;
+  region?: string;
+}

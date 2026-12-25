@@ -10,42 +10,7 @@ import {
 } from 'lucide-react';
 import { authedFetch } from '../lib/apiClient';
 import { playStarkCue } from '../lib/starkSound';
-
-interface SpeechRecognitionAlternativeLike {
-  transcript: string;
-}
-
-interface SpeechRecognitionResultLike {
-  isFinal: boolean;
-  length: number;
-  [index: number]: SpeechRecognitionAlternativeLike;
-}
-
-interface SpeechRecognitionEventLike {
-  resultIndex?: number;
-  results: {
-    length: number;
-    [index: number]: SpeechRecognitionResultLike;
-  };
-}
-
-interface SpeechRecognitionErrorEventLike {
-  error?: string;
-}
-
-interface SpeechRecognitionInstanceLike {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-  abort: () => void;
-}
-
-type SpeechRecognitionCtor = new () => SpeechRecognitionInstanceLike;
+import { useJarvisStore } from '../store/useJarvisStore';
 
 interface TaskVoiceBarProps {
   busy: boolean;
@@ -67,13 +32,11 @@ const EXAMPLE_COMMANDS = [
   'Read task queue summary',
 ];
 
-function getSpeechCtor(): SpeechRecognitionCtor | null {
-  if (typeof window === 'undefined') return null;
-  return (
-    (window as unknown as { SpeechRecognition?: SpeechRecognitionCtor }).SpeechRecognition ||
-    (window as unknown as { webkitSpeechRecognition?: SpeechRecognitionCtor })
-      .webkitSpeechRecognition ||
-    null
+function supportsWebSpeech(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(
+    (window as unknown as { SpeechRecognition?: unknown }).SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition,
   );
 }
 
@@ -87,32 +50,24 @@ export function TaskVoiceBar({
   lastError,
   onCommandTranscript,
 }: TaskVoiceBarProps) {
-  const [listening, setListening] = useState(false);
-  const [continuousMode, setContinuousMode] = useState(false);
+  const voiceCommandsEnabled = useJarvisStore((s) => s.voiceCommandsEnabled);
+  const voiceCommandsListening = useJarvisStore((s) => s.voiceCommandsListening);
+  const voiceCommandsPausedReason = useJarvisStore((s) => s.voiceCommandsPausedReason);
+  const voiceCommandsInterim = useJarvisStore((s) => s.voiceCommandsInterim);
+  const setVoiceCommandsEnabled = useJarvisStore((s) => s.setVoiceCommandsEnabled);
+
+  const [recordingClip, setRecordingClip] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
-  const [interimText, setInterimText] = useState('');
   const [typedCommand, setTypedCommand] = useState('');
   const [captureError, setCaptureError] = useState('');
   const [micLevel, setMicLevel] = useState(0);
   const [showGuide, setShowGuide] = useState(false);
 
-  const recognitionRef = useRef<SpeechRecognitionInstanceLike | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const meterTimerRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const continuousRef = useRef(continuousMode);
-  const listeningRef = useRef(listening);
-  const processedResultIdxRef = useRef(0);
   const onCommandRef = useRef(onCommandTranscript);
-
-  useEffect(() => {
-    continuousRef.current = continuousMode;
-  }, [continuousMode]);
-
-  useEffect(() => {
-    listeningRef.current = listening;
-  }, [listening]);
 
   useEffect(() => {
     onCommandRef.current = onCommandTranscript;
@@ -134,37 +89,19 @@ export function TaskVoiceBar({
     setMicLevel(0);
   }, []);
 
-  const stopAllCapture = useCallback(() => {
-    setListening(false);
-    listeningRef.current = false;
-    setInterimText('');
-
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.onend = null;
-        recognitionRef.current.stop();
-      } catch {
-        // ignore stop error
-      }
-      recognitionRef.current = null;
-    }
-
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      try {
-        mediaRecorderRef.current.stop();
-      } catch {
-        // ignore stop error
-      }
-    }
-    mediaRecorderRef.current = null;
-    stopMeter();
-  }, [stopMeter]);
-
   useEffect(() => {
     return () => {
-      stopAllCapture();
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      mediaRecorderRef.current = null;
+      stopMeter();
     };
-  }, [stopAllCapture]);
+  }, [stopMeter]);
 
   const startRecorderFallback = useCallback(async () => {
     setCaptureError('');
@@ -206,8 +143,7 @@ export function TaskVoiceBar({
       };
       recorder.onstop = async () => {
         stopMeter();
-        setListening(false);
-        listeningRef.current = false;
+        setRecordingClip(false);
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
         if (blob.size < 450) return;
 
@@ -243,8 +179,7 @@ export function TaskVoiceBar({
 
       mediaRecorderRef.current = recorder;
       recorder.start();
-      setListening(true);
-      listeningRef.current = true;
+      setRecordingClip(true);
     } catch (err) {
       stopMeter();
       setCaptureError(
@@ -253,106 +188,26 @@ export function TaskVoiceBar({
     }
   }, [stopMeter]);
 
-  const startVoiceRecognition = useCallback(async () => {
-    if (emergencyStop || busy || transcribing) return;
-    setCaptureError('');
-    playStarkCue('activate');
+  const hasWebSpeech = supportsWebSpeech();
+  const isHandsFreeActive = hasWebSpeech && voiceCommandsEnabled;
+  const isActivelyListening = (hasWebSpeech && voiceCommandsListening) || recordingClip;
 
-    const SpeechCtor = getSpeechCtor();
-    if (!SpeechCtor) {
-      await startRecorderFallback();
+  const handleToggleMic = () => {
+    setCaptureError('');
+    if (hasWebSpeech) {
+      playStarkCue(voiceCommandsEnabled ? 'nav' : 'activate');
+      setVoiceCommandsEnabled(!voiceCommandsEnabled);
       return;
     }
 
-    try {
-      const rec = new SpeechCtor();
-      rec.lang = 'en-US';
-      rec.continuous = continuousMode;
-      rec.interimResults = true;
-      processedResultIdxRef.current = 0;
-
-      rec.onresult = (event) => {
-        let interim = '';
-        for (let i = processedResultIdxRef.current; i < event.results.length; i++) {
-          const result = event.results[i];
-          const text = result[0]?.transcript?.trim() || '';
-          if (!text) continue;
-          if (result.isFinal) {
-            processedResultIdxRef.current = i + 1;
-            setInterimText('');
-            void onCommandRef.current(text);
-            if (!continuousRef.current) {
-              try {
-                rec.stop();
-              } catch {
-                // ignore
-              }
-            }
-          } else {
-            interim += `${interim ? ' ' : ''}${text}`;
-          }
-        }
-        setInterimText(interim);
-      };
-
-      rec.onerror = (evt) => {
-        if (evt?.error === 'not-allowed' || evt?.error === 'service-not-allowed') {
-          setCaptureError('Microphone access blocked. Check browser permissions or record fallback.');
-          stopAllCapture();
-          return;
-        }
-        if (evt?.error === 'no-speech') {
-          setInterimText('');
-          return;
-        }
-        if (evt?.error && evt.error !== 'aborted') {
-          stopAllCapture();
-          void startRecorderFallback();
-        }
-      };
-
-      rec.onend = () => {
-        if (continuousRef.current && listeningRef.current) {
-          processedResultIdxRef.current = 0;
-          try {
-            rec.start();
-            return;
-          } catch {
-            // Fall through and clean up
-          }
-        }
-        setListening(false);
-        listeningRef.current = false;
-        setInterimText('');
-        recognitionRef.current = null;
-      };
-
-      recognitionRef.current = rec;
-      rec.start();
-      setListening(true);
-      listeningRef.current = true;
-    } catch {
-      await startRecorderFallback();
-    }
-  }, [
-    busy,
-    continuousMode,
-    emergencyStop,
-    startRecorderFallback,
-    stopAllCapture,
-    transcribing,
-  ]);
-
-  const handleToggleMic = () => {
-    if (listening) {
+    if (recordingClip) {
       playStarkCue('nav');
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         mediaRecorderRef.current.stop();
-      } else {
-        stopAllCapture();
       }
     } else {
-      void startVoiceRecognition();
+      playStarkCue('activate');
+      void startRecorderFallback();
     }
   };
 
@@ -365,21 +220,35 @@ export function TaskVoiceBar({
     await onCommandTranscript(clean);
   };
 
-  const hasWebSpeech = Boolean(getSpeechCtor());
+  const statusText = recordingClip
+    ? 'Recording voice clip — tap Stop Voice when finished'
+    : transcribing
+      ? 'Transcribing speech...'
+      : busy
+        ? 'Executing task command...'
+        : isHandsFreeActive
+          ? voiceCommandsPausedReason === 'speaking'
+            ? 'Paused briefly while JARVIS speaks reply...'
+            : voiceCommandsListening
+              ? 'Hands-free voice commands active — speak any task command'
+              : 'Arming hands-free microphone...'
+          : 'Speak or type commands for tasks, sub-tasks & nested checklists';
 
   return (
     <section
       aria-label="Task Voice Command Center"
-      className="hud-panel rounded-xl p-4 space-y-3"
+      className={`hud-panel rounded-xl p-4 space-y-3 transition-colors ${
+        isActivelyListening ? 'border-emerald-400/40' : ''
+      }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5 min-w-0">
           <div className="flex items-center gap-2">
             <Radio
               className={`w-4 h-4 shrink-0 ${
-                listening
-                  ? 'text-emerald-400'
-                  : transcribing || busy
+                isActivelyListening
+                  ? 'text-emerald-400 animate-pulse'
+                  : transcribing || busy || voiceCommandsPausedReason === 'speaking'
                     ? 'text-amber-300'
                     : 'text-cyan-400'
               }`}
@@ -388,53 +257,43 @@ export function TaskVoiceBar({
               Voice Command Control
             </h2>
           </div>
-          <span className="text-[11px] font-mono text-slate-400 truncate">
-            {listening
-              ? hasWebSpeech && !mediaRecorderRef.current
-                ? continuousMode
-                  ? 'Hands-free listening active — speak any task command'
-                  : 'Listening for task command...'
-                : 'Recording voice clip — tap Stop Voice when finished'
-              : transcribing
-                ? 'Transcribing speech...'
-                : busy
-                  ? 'Executing task command...'
-                  : 'Speak or type commands for tasks, sub-tasks & nested checklists'}
-          </span>
+          <span className="text-[11px] font-mono text-slate-400 truncate">{statusText}</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            disabled={emergencyStop || busy || transcribing}
+            disabled={emergencyStop || transcribing}
             onClick={handleToggleMic}
             className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-              listening
-                ? 'bg-red-500/20 border border-red-400/60 text-red-200 hover:bg-red-500/30'
+              isHandsFreeActive || recordingClip
+                ? 'bg-emerald-500/20 border border-emerald-400/55 text-emerald-200 hover:bg-emerald-500/30'
                 : 'bg-cyan-500 text-slate-950 hover:bg-cyan-400'
             } disabled:opacity-45`}
           >
-            {listening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-            {listening ? 'Stop Voice' : 'Speak Command'}
+            {isHandsFreeActive || recordingClip ? (
+              <MicOff className="w-3.5 h-3.5" />
+            ) : (
+              <Mic className="w-3.5 h-3.5" />
+            )}
+            {recordingClip
+              ? 'Stop Voice'
+              : isHandsFreeActive
+                ? 'Voice Active · Pause'
+                : 'Enable Voice'}
           </button>
 
           {hasWebSpeech && (
-            <button
-              type="button"
-              disabled={listening}
-              onClick={() => {
-                playStarkCue('nav');
-                setContinuousMode((v) => !v);
-              }}
-              className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                continuousMode
-                  ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
-                  : 'border-cyan-500/25 bg-[#02060D] text-slate-300 hover:text-cyan-200'
-              } disabled:opacity-50`}
-              title="Keep microphone continuously listening for multiple commands"
+            <span
+              className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 ${
+                isHandsFreeActive
+                  ? 'border-emerald-400/45 bg-emerald-500/12 text-emerald-200'
+                  : 'border-cyan-500/20 bg-[#02060D] text-slate-400'
+              }`}
+              title="Automatically enabled across all screens once JARVIS wakes up"
             >
-              {continuousMode ? 'Hands-Free: On' : 'Single Command'}
-            </button>
+              {isHandsFreeActive ? 'Hands-Free: Auto On' : 'Hands-Free: Paused'}
+            </span>
           )}
 
           <button
@@ -470,7 +329,7 @@ export function TaskVoiceBar({
       </div>
 
       {/* Live level bar when recording fallback audio */}
-      {listening && mediaRecorderRef.current && (
+      {recordingClip && (
         <div className="h-1.5 w-full rounded-full bg-[#02060D] border border-cyan-500/20 overflow-hidden">
           <div
             className="h-full bg-cyan-400 transition-[width] duration-75"
@@ -483,8 +342,8 @@ export function TaskVoiceBar({
       <form onSubmit={handleManualSubmit} className="flex flex-col sm:flex-row gap-2">
         <input
           type="text"
-          value={interimText || typedCommand}
-          readOnly={Boolean(interimText)}
+          value={voiceCommandsInterim || typedCommand}
+          readOnly={Boolean(voiceCommandsInterim)}
           disabled={emergencyStop || busy || transcribing}
           onChange={(e) => setTypedCommand(e.target.value)}
           placeholder='Try: "Create task Q4 Audit high priority with subtasks Scope, Security" or "Check subtask DNS done"'

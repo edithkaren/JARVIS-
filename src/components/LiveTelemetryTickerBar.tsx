@@ -220,7 +220,7 @@ export function LiveTelemetryTickerBar({
   return (
     <footer
       aria-label="Live OS Telemetry Ticker"
-      className="sticky bottom-0 z-30 w-full border-t border-cyan-500/25 bg-[#02060D]/95 backdrop-blur-md text-[11px] text-slate-300"
+      className="hidden lg:block sticky bottom-0 z-30 w-full border-t border-cyan-500/25 bg-[#02060D]/95 backdrop-blur-md text-[11px] text-slate-300"
     >
       <div className="max-w-[1720px] mx-auto px-3 md:px-5 h-9 flex items-center justify-between gap-3 overflow-x-auto">
         {/* Channel 1: CPU Load */}

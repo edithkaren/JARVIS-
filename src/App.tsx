@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { ConfirmationModal } from './components/ConfirmationModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GlobalCommandPalette } from './components/GlobalCommandPalette';
+import { GlobalVoiceCommandListener } from './components/GlobalVoiceCommandListener';
 import { JarvisCore3D } from './components/JarvisCore3D';
 import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
 import { LiveFeedWindow } from './components/LiveFeedWindow';
@@ -11,18 +12,43 @@ import { QuickActionWorkflowDrawer } from './components/QuickActionWorkflowDrawe
 import { SpatialDock } from './components/SpatialDock';
 import { StarkHudOverlay } from './components/StarkHudOverlay';
 import { TopBar } from './components/TopBar';
-import { AgentsView } from './components/views/AgentsView';
-import { AutomationView } from './components/views/AutomationView';
-import { ChatView } from './components/views/ChatView';
-import { DashboardView } from './components/views/DashboardView';
-import { IntegrationsView } from './components/views/IntegrationsView';
-import { KnowledgeView } from './components/views/KnowledgeView';
-import { MemoryView } from './components/views/MemoryView';
-import { ResearchView } from './components/views/ResearchView';
-import { SettingsView } from './components/views/SettingsView';
-import { TasksView } from './components/views/TasksView';
-import { VoiceView } from './components/views/VoiceView';
-import { WorldMonitorView } from './components/views/WorldMonitorView';
+import { WakeBootGate } from './components/WakeBootGate';
+const AgentsView = lazy(() =>
+  import('./components/views/AgentsView').then((m) => ({ default: m.AgentsView })),
+);
+const AutomationView = lazy(() =>
+  import('./components/views/AutomationView').then((m) => ({ default: m.AutomationView })),
+);
+const ChatView = lazy(() =>
+  import('./components/views/ChatView').then((m) => ({ default: m.ChatView })),
+);
+const DashboardView = lazy(() =>
+  import('./components/views/DashboardView').then((m) => ({ default: m.DashboardView })),
+);
+const IntegrationsView = lazy(() =>
+  import('./components/views/IntegrationsView').then((m) => ({ default: m.IntegrationsView })),
+);
+const KnowledgeView = lazy(() =>
+  import('./components/views/KnowledgeView').then((m) => ({ default: m.KnowledgeView })),
+);
+const MemoryView = lazy(() =>
+  import('./components/views/MemoryView').then((m) => ({ default: m.MemoryView })),
+);
+const ResearchView = lazy(() =>
+  import('./components/views/ResearchView').then((m) => ({ default: m.ResearchView })),
+);
+const SettingsView = lazy(() =>
+  import('./components/views/SettingsView').then((m) => ({ default: m.SettingsView })),
+);
+const TasksView = lazy(() =>
+  import('./components/views/TasksView').then((m) => ({ default: m.TasksView })),
+);
+const VoiceView = lazy(() =>
+  import('./components/views/VoiceView').then((m) => ({ default: m.VoiceView })),
+);
+const WorldMonitorView = lazy(() =>
+  import('./components/views/WorldMonitorView').then((m) => ({ default: m.WorldMonitorView })),
+);
 import { authedFetch, connectJarvisWebSocket } from './lib/apiClient';
 import {
   authorizeWorkspaceScopes,
@@ -55,10 +81,12 @@ import {
   updateUserPreferences,
 } from './lib/firestoreService';
 import { playAutoHudClick, playStarkCue } from './lib/starkSound';
+import { executeTaskVoiceCommand } from './lib/taskVoiceExecutor';
 import {
   clampVoicePitch,
   clampVoiceSpeed,
-  createVoiceAudioController,
+  createTtsPlaybackController,
+  type TtsApiResponse,
   type VoiceAudioController,
 } from './lib/voiceAudio';
 import { DoubleClapWakeDetector } from './lib/wakeDetector';
@@ -80,21 +108,16 @@ import type {
   UserProfileRecord,
 } from './types/jarvis';
 
-const MOBILE_SCREENS: Array<{ id: NavScreen; label: string }> = [
-  { id: 'dashboard', label: 'Center Core' },
-  { id: 'world_monitor', label: 'World Radar' },
-  { id: 'voice', label: 'AI Voice' },
-  { id: 'tasks', label: 'Tasks' },
-  { id: 'agents', label: 'Agents' },
-  { id: 'automation', label: 'Automation' },
-  { id: 'live_feed', label: 'Live Feed' },
-  { id: 'chat', label: 'Chat' },
-  { id: 'research', label: 'Research' },
-  { id: 'knowledge', label: 'Knowledge' },
-  { id: 'integrations', label: 'Workspace' },
-  { id: 'memory', label: 'Memory' },
-  { id: 'settings', label: 'Settings' },
-];
+function ViewLoadingFallback() {
+  return (
+    <div className="hud-panel rounded-xl p-10 flex flex-col items-center justify-center gap-3 min-h-[280px]">
+      <div className="w-8 h-8 rounded-full border-2 border-cyan-500/30 border-t-cyan-300 animate-spin" />
+      <span className="text-xs font-mono text-cyan-300/85 tracking-wider uppercase">
+        Loading module...
+      </span>
+    </div>
+  );
+}
 
 const ALT_SHORTCUT_SCREENS: Record<string, NavScreen> = {
   '1': 'dashboard',
@@ -145,6 +168,15 @@ function JarvisShell() {
   const setCustomWakePhrases = useJarvisStore((s) => s.setCustomWakePhrases);
   const wakeSensitivity = useJarvisStore((s) => s.wakeSensitivity);
   const wakeNoiseThreshold = useJarvisStore((s) => s.wakeNoiseThreshold);
+  const setWakeMicTelemetry = useJarvisStore((s) => s.setWakeMicTelemetry);
+  const resetWakeMicTelemetry = useJarvisStore((s) => s.resetWakeMicTelemetry);
+  const osAwakened = useJarvisStore((s) => s.osAwakened);
+  const setOsAwakened = useJarvisStore((s) => s.setOsAwakened);
+  const setVoiceCommandsEnabled = useJarvisStore((s) => s.setVoiceCommandsEnabled);
+  const setVoiceCommandsState = useJarvisStore((s) => s.setVoiceCommandsState);
+  const resetVoiceCommandsSession = useJarvisStore((s) => s.resetVoiceCommandsSession);
+  const triggerVoiceTaskCelebration = useJarvisStore((s) => s.triggerVoiceTaskCelebration);
+  const pushVoiceCommandsUiEvent = useJarvisStore((s) => s.pushVoiceCommandsUiEvent);
 
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -163,10 +195,15 @@ function JarvisShell() {
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [bootAwakening, setBootAwakening] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const wakeDetectorRef = useRef<DoubleClapWakeDetector | null>(null);
   const wakeGreetingAudioRef = useRef<VoiceAudioController | null>(null);
+  const voiceReplyAudioRef = useRef<VoiceAudioController | null>(null);
+  const bootUnlockTimerRef = useRef<number | null>(null);
+  const autoArmedBootRef = useRef(false);
+  const tasksRef = useRef<TaskRecord[]>([]);
   const automationsRef = useRef<AutomationRecord[]>([]);
   const syncedRunIdsRef = useRef<Set<string>>(new Set());
 
@@ -242,6 +279,14 @@ function JarvisShell() {
       wsRef.current?.close();
       wsRef.current = null;
       setWsConnected(false);
+      setOsAwakened(false);
+      setBootAwakening(false);
+      resetVoiceCommandsSession();
+      autoArmedBootRef.current = false;
+      if (bootUnlockTimerRef.current !== null) {
+        window.clearTimeout(bootUnlockTimerRef.current);
+        bootUnlockTimerRef.current = null;
+      }
       return;
     }
 
@@ -327,8 +372,14 @@ function JarvisShell() {
     setActiveConversationId,
     setCustomWakePhrases,
     setEmergencyStop,
+    setOsAwakened,
     setWsConnected,
+    resetVoiceCommandsSession,
   ]);
+
+  useEffect(() => {
+    tasksRef.current = tasks;
+  }, [tasks]);
 
   // Keep server cron & webhook scheduler synchronized with user automations
   useEffect(() => {
@@ -360,9 +411,9 @@ function JarvisShell() {
       .catch(() => undefined);
   }, [user, reconcileAutomationRuns]);
 
-  // Global keyboard shortcuts (Cmd/Ctrl+K, ?, Alt+1..9)
+  // Global keyboard shortcuts (Cmd/Ctrl+K, ?, Alt+1..9) — active only after wake-up
   useEffect(() => {
-    if (!user) return;
+    if (!user || !osAwakened) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -407,7 +458,31 @@ function JarvisShell() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [user, commandPaletteOpen, shortcutsOpen, setActiveScreen]);
+  }, [user, osAwakened, commandPaletteOpen, shortcutsOpen, setActiveScreen]);
+
+  // Clean up boot unlock timer and speech controllers on unmount
+  useEffect(() => {
+    return () => {
+      if (bootUnlockTimerRef.current !== null) {
+        window.clearTimeout(bootUnlockTimerRef.current);
+      }
+      wakeGreetingAudioRef.current?.stop();
+      wakeGreetingAudioRef.current = null;
+      voiceReplyAudioRef.current?.stop();
+      voiceReplyAudioRef.current = null;
+    };
+  }, []);
+
+  // Automatically attempt to arm the double-clap + voice wake listener on the boot screen
+  useEffect(() => {
+    if (!user || osAwakened || emergencyStop) {
+      return;
+    }
+    if (!autoArmedBootRef.current) {
+      autoArmedBootRef.current = true;
+      setWakeEnabled(true);
+    }
+  }, [user, osAwakened, emergencyStop, setWakeEnabled]);
 
   // Subscribe to messages of active conversation
   useEffect(() => {
@@ -443,12 +518,35 @@ function JarvisShell() {
           setCoreState(useJarvisStore.getState().emergencyStop ? 'halted' : 'idle');
         }
       },
+      onAudioLevel: (telemetry) => {
+        setWakeMicTelemetry(telemetry);
+      },
       onWoken: (transcript) => {
-        setActiveScreen('voice');
+        const wasLocked = !useJarvisStore.getState().osAwakened;
+        if (wasLocked) {
+          playStarkCue('confirm');
+          setActiveScreen('dashboard');
+          setBootAwakening(true);
+          if (bootUnlockTimerRef.current !== null) {
+            window.clearTimeout(bootUnlockTimerRef.current);
+          }
+          bootUnlockTimerRef.current = window.setTimeout(() => {
+            bootUnlockTimerRef.current = null;
+            setWakeEnabled(false);
+            setOsAwakened(true);
+            setBootAwakening(false);
+            setVoiceCommandsEnabled(true);
+          }, 1150);
+        } else {
+          setActiveScreen('voice');
+        }
+
         setCoreState('speaking');
         pushNotification({
           title: 'JARVIS Awakened',
-          message: `Double-clap + "${transcript || 'Wake up JARVIS'}" verified.`,
+          message: wasLocked
+            ? `Double-clap + "${transcript || 'Wake up JARVIS'}" verified. Hands-free task voice commands are now active.`
+            : `Double-clap + "${transcript || 'Wake up JARVIS'}" verified.`,
           level: 'success',
         });
 
@@ -456,10 +554,14 @@ function JarvisShell() {
         const voicePitch = clampVoicePitch(profile?.voicePitch);
         const voiceSpeed = clampVoiceSpeed(profile?.voiceSpeed);
 
-        void authedFetch<{ audioBase64: string }>('/api/voice/tts', {
+        const greetingText = wasLocked
+          ? 'JARVIS online. All Command Center systems and hands-free task voice commands are now live.'
+          : 'JARVIS online and at your service. How may I assist you?';
+
+        void authedFetch<TtsApiResponse>('/api/voice/tts', {
           method: 'POST',
           body: JSON.stringify({
-            text: 'JARVIS online and at your service. How may I assist you?',
+            text: greetingText,
             voiceName,
             voicePitch,
             voiceSpeed,
@@ -467,16 +569,22 @@ function JarvisShell() {
         })
           .then((res) => {
             wakeGreetingAudioRef.current?.stop();
-            const controller = createVoiceAudioController(res.audioBase64, voiceSpeed, {
-              onEnded: () => {
-                wakeGreetingAudioRef.current = null;
-                setCoreState(useJarvisStore.getState().emergencyStop ? 'halted' : 'idle');
+            const controller = createTtsPlaybackController(
+              res,
+              greetingText,
+              voiceSpeed,
+              voicePitch,
+              {
+                onEnded: () => {
+                  wakeGreetingAudioRef.current = null;
+                  setCoreState(useJarvisStore.getState().emergencyStop ? 'halted' : 'idle');
+                },
+                onError: () => {
+                  wakeGreetingAudioRef.current = null;
+                  setCoreState(useJarvisStore.getState().emergencyStop ? 'halted' : 'idle');
+                },
               },
-              onError: () => {
-                wakeGreetingAudioRef.current = null;
-                setCoreState(useJarvisStore.getState().emergencyStop ? 'halted' : 'idle');
-              },
-            });
+            );
             wakeGreetingAudioRef.current = controller;
             return controller.play();
           })
@@ -485,12 +593,21 @@ function JarvisShell() {
           });
       },
       onError: (msg) => {
+        const isLocked = !useJarvisStore.getState().osAwakened;
         setWakeEnabled(false);
-        pushNotification({
-          title: 'Wake listener unavailable',
-          message: msg,
-          level: 'warning',
-        });
+        if (isLocked) {
+          setWakeState({
+            wakeStage: 'error',
+            wakeClapCount: 0,
+            wakeStatusText: msg || 'Click "Arm Microphone & Listen" to enable wake detection.',
+          });
+        } else {
+          pushNotification({
+            title: 'Wake listener unavailable',
+            message: msg,
+            level: 'warning',
+          });
+        }
       },
     });
 
@@ -502,8 +619,7 @@ function JarvisShell() {
       if (wakeDetectorRef.current === detector) {
         wakeDetectorRef.current = null;
       }
-      wakeGreetingAudioRef.current?.stop();
-      wakeGreetingAudioRef.current = null;
+      resetWakeMicTelemetry();
     };
   }, [
     user,
@@ -515,7 +631,11 @@ function JarvisShell() {
     pushNotification,
     setActiveScreen,
     setCoreState,
+    setOsAwakened,
+    setVoiceCommandsEnabled,
     setWakeEnabled,
+    setWakeMicTelemetry,
+    resetWakeMicTelemetry,
     setWakeState,
   ]);
 
@@ -575,6 +695,10 @@ function JarvisShell() {
     playStarkCue('activate');
     try {
       setWakeEnabled(false);
+      resetVoiceCommandsSession();
+      setOsAwakened(false);
+      setBootAwakening(false);
+      autoArmedBootRef.current = false;
       setActiveConversationId(null);
       setPendingAction(null);
       const res = await resetGoogleSignIn({
@@ -612,10 +736,41 @@ function JarvisShell() {
   const handleSignOut = async () => {
     playStarkCue('nav');
     setWakeEnabled(false);
+    resetVoiceCommandsSession();
+    wakeGreetingAudioRef.current?.stop();
+    wakeGreetingAudioRef.current = null;
+    voiceReplyAudioRef.current?.stop();
+    voiceReplyAudioRef.current = null;
+    setOsAwakened(false);
+    setBootAwakening(false);
+    autoArmedBootRef.current = false;
+    if (bootUnlockTimerRef.current !== null) {
+      window.clearTimeout(bootUnlockTimerRef.current);
+      bootUnlockTimerRef.current = null;
+    }
     setActiveConversationId(null);
     setPendingAction(null);
     setWorkspaceAuthorized(false);
     await logout();
+  };
+
+  const handleLockJarvis = () => {
+    if (bootUnlockTimerRef.current !== null) {
+      window.clearTimeout(bootUnlockTimerRef.current);
+      bootUnlockTimerRef.current = null;
+    }
+    wakeGreetingAudioRef.current?.stop();
+    wakeGreetingAudioRef.current = null;
+    voiceReplyAudioRef.current?.stop();
+    voiceReplyAudioRef.current = null;
+    resetVoiceCommandsSession();
+    setCommandPaletteOpen(false);
+    setShortcutsOpen(false);
+    setBootAwakening(false);
+    setOsAwakened(false);
+    setActiveScreen('dashboard');
+    setCoreState(emergencyStop ? 'halted' : 'idle');
+    autoArmedBootRef.current = false;
   };
 
   const handleConnectWorkspace = async () => {
@@ -905,6 +1060,127 @@ function JarvisShell() {
     await handleSendMessage(prompt, [], 'auto');
   };
 
+  const speakVoiceCommandReply = useCallback(
+    async (text: string) => {
+      const clean = text.trim();
+      if (!clean || useJarvisStore.getState().emergencyStop) return;
+      const vName = profile?.preferredVoice || 'Kore';
+      const vPitch = clampVoicePitch(profile?.voicePitch);
+      const vSpeed = clampVoiceSpeed(profile?.voiceSpeed);
+      try {
+        const res = await authedFetch<TtsApiResponse>('/api/voice/tts', {
+          method: 'POST',
+          body: JSON.stringify({
+            text: clean,
+            voiceName: vName,
+            voicePitch: vPitch,
+            voiceSpeed: vSpeed,
+          }),
+        });
+        voiceReplyAudioRef.current?.stop();
+        setCoreState('speaking');
+        const ctrl = createTtsPlaybackController(res, clean, vSpeed, vPitch, {
+          onEnded: () => {
+            voiceReplyAudioRef.current = null;
+            setCoreState(useJarvisStore.getState().emergencyStop ? 'halted' : 'idle');
+          },
+          onError: () => {
+            voiceReplyAudioRef.current = null;
+            setCoreState(useJarvisStore.getState().emergencyStop ? 'halted' : 'idle');
+          },
+        });
+        voiceReplyAudioRef.current = ctrl;
+        await ctrl.play();
+      } catch {
+        setCoreState(useJarvisStore.getState().emergencyStop ? 'halted' : 'idle');
+      }
+    },
+    [profile?.preferredVoice, profile?.voicePitch, profile?.voiceSpeed, setCoreState],
+  );
+
+  const handleExecuteTaskCommand = useCallback(
+    async (transcript: string, source: 'voice' | 'manual' = 'voice') => {
+      const clean = transcript.trim();
+      if (!clean || useJarvisStore.getState().emergencyStop) return;
+
+      setVoiceCommandsState({
+        voiceCommandsBusy: true,
+        voiceCommandsLastTranscript: clean,
+        voiceCommandsError: '',
+      });
+
+      try {
+        const currentFocus = useJarvisStore.getState().voiceCommandsUiEvent?.focusTaskId ?? null;
+        const result = await executeTaskVoiceCommand({
+          transcript: clean,
+          tasks: tasksRef.current,
+          selectedTaskId: currentFocus,
+        });
+
+        if (!result.ok) {
+          setVoiceCommandsState({
+            voiceCommandsError: result.error || `Unrecognized command: "${clean}"`,
+          });
+          return;
+        }
+
+        setVoiceCommandsState({
+          voiceCommandsLastResult: result.spokenSummary,
+          voiceCommandsError: '',
+        });
+
+        if (result.celebratedTaskId) {
+          triggerVoiceTaskCelebration(result.celebratedTaskId);
+        }
+
+        if (result.recurrenceScheduled) {
+          pushNotification({
+            title: 'Next recurring cycle scheduled',
+            message: `"${result.recurrenceScheduled.title}" queued for ${result.recurrenceScheduled.nextDue} (${result.recurrenceScheduled.label}).`,
+            level: 'info',
+          });
+        }
+
+        if (
+          result.focusTaskId !== undefined ||
+          result.expandTaskId !== undefined ||
+          result.uiFilter
+        ) {
+          pushVoiceCommandsUiEvent({
+            ...(result.focusTaskId !== undefined ? { focusTaskId: result.focusTaskId } : {}),
+            ...(result.expandTaskId !== undefined ? { expandTaskId: result.expandTaskId } : {}),
+            ...(result.uiFilter ?? {}),
+          });
+        }
+
+        if (source === 'voice' && useJarvisStore.getState().activeScreen !== 'tasks') {
+          pushNotification({
+            title: 'Voice task command completed',
+            message: result.spokenSummary,
+            level: 'success',
+          });
+        }
+
+        if (useJarvisStore.getState().voiceCommandsReplyEnabled || result.forceSpeak) {
+          void speakVoiceCommandReply(result.spokenSummary);
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Unable to process task voice command.';
+        setVoiceCommandsState({ voiceCommandsError: msg });
+      } finally {
+        setVoiceCommandsState({ voiceCommandsBusy: false });
+      }
+    },
+    [
+      pushNotification,
+      pushVoiceCommandsUiEvent,
+      setVoiceCommandsState,
+      speakVoiceCommandReply,
+      triggerVoiceTaskCelebration,
+    ],
+  );
+
   const handleQuickVoiceTurn = async (transcript: string) => {
     let convId = useJarvisStore.getState().activeConversationId;
     if (!convId) {
@@ -1187,6 +1463,41 @@ function JarvisShell() {
     );
   }
 
+  if (!osAwakened) {
+    return (
+      <WakeBootGate
+        userName={profile?.displayName || user.displayName || 'Operator'}
+        awakening={bootAwakening}
+        onManualUnlock={() => {
+          playStarkCue('confirm');
+          setActiveScreen('dashboard');
+          setBootAwakening(true);
+          if (bootUnlockTimerRef.current !== null) {
+            window.clearTimeout(bootUnlockTimerRef.current);
+          }
+          bootUnlockTimerRef.current = window.setTimeout(() => {
+            bootUnlockTimerRef.current = null;
+            setWakeEnabled(false);
+            setOsAwakened(true);
+            setBootAwakening(false);
+            setVoiceCommandsEnabled(true);
+            pushNotification({
+              title: 'Task Voice Commands Active',
+              message: 'Hands-free voice control is enabled across all screens.',
+              level: 'success',
+            });
+          }, 700);
+        }}
+        onSignOut={() => void handleSignOut()}
+        onResumeEmergencyStop={() => {
+          if (emergencyStop) {
+            void handleToggleEmergencyStop();
+          }
+        }}
+      />
+    );
+  }
+
   const preferredVoice = profile?.preferredVoice || 'Kore';
   const voicePitch = clampVoicePitch(profile?.voicePitch);
   const voiceSpeed = clampVoiceSpeed(profile?.voiceSpeed);
@@ -1211,31 +1522,12 @@ function JarvisShell() {
           onQuickCommand={handleQuickDashboardCommand}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
+          onLockJarvis={handleLockJarvis}
         />
 
-        {/* Mobile / Tablet Navigation Strip */}
-        <div className="lg:hidden flex items-center gap-1.5 overflow-x-auto px-4 py-2 border-b border-cyan-500/15 bg-[#030812]">
-          {MOBILE_SCREENS.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              onClick={() => {
-                playStarkCue('nav');
-                setActiveScreen(s.id);
-              }}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
-                activeScreen === s.id
-                  ? 'bg-cyan-500/20 text-cyan-300'
-                  : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              {s.label}
-            </button>
-          ))}
-        </div>
-
-        <main className="flex-1 px-4 pb-8 md:px-6 md:pb-6 pt-3 max-w-[1640px] w-full mx-auto">
+        <main className="flex-1 px-3 pb-24 sm:px-4 md:px-6 lg:pb-6 pt-3 max-w-[1640px] w-full mx-auto">
           <div key={activeScreen} className="hud-screen-enter">
+          <Suspense fallback={<ViewLoadingFallback />}>
           {activeScreen === 'dashboard' && (
             <DashboardView
               userName={profile?.displayName || user.displayName || 'Operator'}
@@ -1305,6 +1597,23 @@ function JarvisShell() {
             <IntegrationsView
               onConnectWorkspace={handleConnectWorkspace}
               onResetGoogleSignIn={() => handleResetGoogleSignIn(true)}
+              onSendToChat={(prompt) => {
+                void handleQuickDashboardCommand(prompt);
+              }}
+              onCreateTask={async (title, description) => {
+                await createTaskRecord({
+                  title,
+                  description,
+                  priority: 'medium',
+                  dueAt: '',
+                  agentId: 'personal_assistant',
+                });
+                pushNotification({
+                  title: 'Task created from Workspace',
+                  message: title,
+                  level: 'success',
+                });
+              }}
             />
           )}
 
@@ -1314,6 +1623,7 @@ function JarvisShell() {
               preferredVoice={preferredVoice}
               voicePitch={voicePitch}
               voiceSpeed={voiceSpeed}
+              onExecuteTaskCommand={handleExecuteTaskCommand}
             />
           )}
 
@@ -1329,6 +1639,7 @@ function JarvisShell() {
               onSignOut={handleSignOut}
             />
           )}
+          </Suspense>
           </div>
         </main>
 
@@ -1396,6 +1707,36 @@ function JarvisShell() {
       <KeyboardShortcutsModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
+      />
+
+      <GlobalVoiceCommandListener
+        automations={automations}
+        onExecuteTaskCommand={handleExecuteTaskCommand}
+        onCreateQuickTask={async (taskTitle, taskPriority) => {
+          await createTaskRecord({
+            title: taskTitle,
+            description: 'Created via hands-free voice command',
+            priority: taskPriority,
+            dueAt: '',
+            agentId: 'personal_assistant',
+          });
+        }}
+        onRunWorkflow={async (wf) => {
+          if (emergencyStop) return;
+          try {
+            await authedFetch(`/api/automations/${wf.id}/trigger`, {
+              method: 'POST',
+            });
+            setActiveScreen('automation');
+          } catch (err) {
+            pushNotification({
+              title: 'Workflow execution failed',
+              message: err instanceof Error ? err.message : 'Unable to trigger workflow',
+              level: 'error',
+            });
+          }
+        }}
+        onQuickPrompt={handleQuickDashboardCommand}
       />
     </div>
   );

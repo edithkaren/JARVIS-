@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Maximize2, Radar } from 'lucide-react';
+import { renderEarthRadarSphere } from '../lib/earthGlobe';
 import { playStarkCue } from '../lib/starkSound';
+import { useJarvisStore } from '../store/useJarvisStore';
 
 interface MiniRadarPreviewProps {
   onOpenWindow: () => void;
@@ -14,6 +16,7 @@ const MINI_TARGETS = [
 ];
 
 export function MiniRadarPreview({ onOpenWindow }: MiniRadarPreviewProps) {
+  const hudViewMode = useJarvisStore((s) => s.hudViewMode);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [reducedMotion] = useState(
     () =>
@@ -29,13 +32,15 @@ export function MiniRadarPreview({ onOpenWindow }: MiniRadarPreviewProps) {
 
     let rafId = 0;
     let sweepAngle = 0.4;
+    let earthLon = -25;
     let lastTime = performance.now();
 
-    const draw = (now: number) => {
-      const dt = Math.min(0.08, (now - lastTime) / 1000);
-      lastTime = now;
+    const draw = (ts: number) => {
+      const dt = Math.min(0.08, (ts - lastTime) / 1000);
+      lastTime = ts;
       if (!reducedMotion) {
         sweepAngle = (sweepAngle + dt * 1.15) % (Math.PI * 2);
+        earthLon = (earthLon + dt * 11) % 360;
       }
 
       const size = 128;
@@ -49,52 +54,20 @@ export function MiniRadarPreview({ onOpenWindow }: MiniRadarPreviewProps) {
 
       const cx = size / 2;
       const cy = size / 2;
-      const r = size / 2 - 6;
+      const r = size / 2 - 9;
 
-      ctx.fillStyle = '#02060D';
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Range rings
-      ctx.strokeStyle = 'rgba(34, 211, 238, 0.22)';
-      ctx.lineWidth = 0.9;
-      for (const ratio of [0.35, 0.68, 1]) {
-        ctx.beginPath();
-        ctx.arc(cx, cy, r * ratio, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-
-      // Crosshairs
-      ctx.strokeStyle = 'rgba(34, 211, 238, 0.14)';
-      ctx.beginPath();
-      ctx.moveTo(cx - r, cy);
-      ctx.lineTo(cx + r, cy);
-      ctx.moveTo(cx, cy - r);
-      ctx.lineTo(cx, cy + r);
-      ctx.stroke();
-
-      // Phosphor sweep trail
-      if (!reducedMotion) {
-        for (let i = 0; i < 16; i += 1) {
-          const a0 = sweepAngle - (i + 1) * 0.045;
-          const a1 = sweepAngle - i * 0.045;
-          ctx.fillStyle = `rgba(34, 211, 238, ${(0.2 - i * 0.011).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.moveTo(cx, cy);
-          ctx.arc(cx, cy, r, a0, a1);
-          ctx.closePath();
-          ctx.fill();
-        }
-      }
-
-      // Sweep line
-      ctx.strokeStyle = '#67e8f9';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.lineTo(cx + Math.cos(sweepAngle) * r, cy + Math.sin(sweepAngle) * r);
-      ctx.stroke();
+      renderEarthRadarSphere(ctx, {
+        cx,
+        cy,
+        radius: r,
+        centerLon: earthLon,
+        centerLat: 20,
+        sweepAngle,
+        showSweep: !reducedMotion,
+        now: new Date(),
+        wireframe: hudViewMode === 'wireframe',
+        compact: true,
+      });
 
       // Targets
       for (const t of MINI_TARGETS) {
@@ -102,12 +75,12 @@ export function MiniRadarPreview({ onOpenWindow }: MiniRadarPreviewProps) {
         const ty = cy + Math.sin(t.angle) * (r * t.dist);
         let diff = sweepAngle - t.angle;
         while (diff < 0) diff += Math.PI * 2;
-        const glow = reducedMotion ? 0.8 : Math.max(0.35, 1 - diff / (Math.PI * 1.4));
+        const glow = reducedMotion ? 0.85 : Math.max(0.4, 1 - diff / (Math.PI * 1.4));
 
         ctx.globalAlpha = glow;
         ctx.fillStyle = t.color;
         ctx.beginPath();
-        ctx.arc(tx, ty, 2.5, 0, Math.PI * 2);
+        ctx.arc(tx, ty, 2.4, 0, Math.PI * 2);
         ctx.fill();
         ctx.globalAlpha = 1;
       }
@@ -121,7 +94,7 @@ export function MiniRadarPreview({ onOpenWindow }: MiniRadarPreviewProps) {
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [reducedMotion]);
+  }, [reducedMotion, hudViewMode]);
 
   return (
     <section className="hud-panel rounded-xl p-4 flex flex-col justify-between space-y-3">
@@ -133,7 +106,7 @@ export function MiniRadarPreview({ onOpenWindow }: MiniRadarPreviewProps) {
           </h2>
         </div>
         <span className="text-[10px] font-mono text-emerald-400 whitespace-nowrap">
-          10 Sectors
+          11 Sectors
         </span>
       </div>
 
@@ -152,10 +125,10 @@ export function MiniRadarPreview({ onOpenWindow }: MiniRadarPreviewProps) {
 
         <div className="min-w-0 flex-1 space-y-1.5 text-xs">
           <div className="font-medium text-slate-100 truncate">
-            Global Telemetry &amp; Azimuth Sweep
+            Earth Globe &amp; Azimuth Sweep
           </div>
           <div className="text-[11px] text-slate-400 leading-snug">
-            Live day/night solar map, orbital relays, and 360° target lock radar.
+            Live day/night Earth radar, orbital relays, and 360° target lock scope.
           </div>
           <div className="text-[10px] font-mono tabular-nums text-cyan-300/90">
             Americas · EMEA · APAC · LEO

@@ -35,6 +35,7 @@ import type {
   TaskRecord,
   TelemetrySample,
 } from '../../types/jarvis';
+import { AgentExecutionMetricsChart } from '../AgentExecutionMetricsChart';
 import { AgentPerformanceChartWidget } from '../AgentPerformanceChartWidget';
 import { AgentSequenceQuickLaunch } from '../AgentSequenceQuickLaunch';
 import { JarvisCore3D } from '../JarvisCore3D';
@@ -1093,6 +1094,11 @@ const DASHBOARD_TAB_KEY = 'jarvis_dashboard_workspace_tab';
                 <ResourceHealthWidget agentRunCount={agentRuns.length} />
               </div>
             </div>
+
+            <AgentExecutionMetricsChart
+              agentRuns={agentRuns}
+              onOpenAgents={() => setActiveScreen('agents')}
+            />
           </div>
         )}
 

@@ -7,10 +7,12 @@ import {
   Plus,
   RefreshCw,
   Send,
+  ShieldAlert,
   Trash2,
   Webhook,
   Workflow,
 } from 'lucide-react';
+import { RadarAlertsPanel } from '../RadarAlertsPanel';
 import { authedFetch } from '../../lib/apiClient';
 import {
   createAutomationRecord,
@@ -51,7 +53,11 @@ const CRON_PRESETS = [
 export function AutomationView({ automations }: AutomationViewProps) {
   const emergencyStop = useJarvisStore((s) => s.emergencyStop);
   const pushNotification = useJarvisStore((s) => s.pushNotification);
+  const radarRules = useJarvisStore((s) => s.radarRules);
+  const radarAlertHistory = useJarvisStore((s) => s.radarAlertHistory);
+  const unreadRadarCount = radarAlertHistory.filter((h) => !h.acknowledged).length;
 
+  const [automationTab, setAutomationTab] = useState<'workflows' | 'radar_alerts'>('workflows');
   const [name, setName] = useState('');
   const [triggerType, setTriggerType] = useState<'schedule' | 'webhook' | 'manual'>('schedule');
   const [scheduleExpr, setScheduleExpr] = useState('0 8 * * 1-5');
@@ -203,6 +209,50 @@ export function AutomationView({ automations }: AutomationViewProps) {
   };
 
   return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center gap-1 p-1 rounded-xl border border-cyan-500/20 bg-[#02060D]">
+          <button
+            type="button"
+            onClick={() => {
+              playStarkCue('nav');
+              setAutomationTab('workflows');
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              automationTab === 'workflows'
+                ? 'bg-cyan-500/20 text-cyan-100 border border-cyan-400/40'
+                : 'text-slate-400 hover:text-slate-100 border border-transparent'
+            }`}
+          >
+            <Workflow className="w-3.5 h-3.5" />
+            Cron &amp; Webhooks ({automations.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              playStarkCue('nav');
+              setAutomationTab('radar_alerts');
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              automationTab === 'radar_alerts'
+                ? 'bg-amber-500/20 text-amber-100 border border-amber-400/45'
+                : 'text-slate-400 hover:text-slate-100 border border-transparent'
+            }`}
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            Radar Alert Rules ({radarRules.filter((r) => r.enabled).length})
+            {unreadRadarCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-400/50 text-[10px] font-mono text-rose-200">
+                {unreadRadarCount}
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {automationTab === 'radar_alerts' ? (
+        <RadarAlertsPanel />
+      ) : (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
       <form
         onSubmit={handleCreate}
@@ -503,6 +553,8 @@ export function AutomationView({ automations }: AutomationViewProps) {
           </div>
         )}
       </div>
+    </div>
+      )}
     </div>
   );
 }

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Compass, Mic, MicOff, Radio, Square, Volume2, VolumeX } from 'lucide-react';
+import { Compass, Mic, MicOff, Radar, Radio, ShieldAlert, Square, Volume2, VolumeX } from 'lucide-react';
 import { authedFetch } from '../../lib/apiClient';
 import { playStarkCue } from '../../lib/starkSound';
 import {
-  createVoiceAudioController,
+  createTtsPlaybackController,
   formatPitchLabel,
   formatSpeedLabel,
+  type TtsApiResponse,
   type VoiceAudioController,
 } from '../../lib/voiceAudio';
 import { useJarvisStore } from '../../store/useJarvisStore';
@@ -53,6 +54,10 @@ export function VoiceView({
   const wakeStatusText = useJarvisStore((s) => s.wakeStatusText);
   const customWakePhrases = useJarvisStore((s) => s.customWakePhrases);
   const setWakeEnabled = useJarvisStore((s) => s.setWakeEnabled);
+  const latestRadarSnapshot = useJarvisStore((s) => s.latestRadarSnapshot);
+  const radarRules = useJarvisStore((s) => s.radarRules);
+  const radarAlertHistory = useJarvisStore((s) => s.radarAlertHistory);
+  const unreadRadarAlerts = radarAlertHistory.filter((h) => !h.acknowledged).length;
 
   const [micPermissionState, setMicPermissionState] = useState<'idle' | 'granted' | 'denied'>('idle');
   const [isRecording, setIsRecording] = useState(false);
@@ -139,41 +144,48 @@ export function VoiceView({
     setCoreState('speaking');
     const audioContext = ensurePlaybackAudioContext();
     try {
-      const ttsRes = await authedFetch<{ audioBase64: string }>('/api/voice/tts', {
+      const speakText = text.slice(0, 1600);
+      const ttsRes = await authedFetch<TtsApiResponse>('/api/voice/tts', {
         method: 'POST',
         body: JSON.stringify({
-          text: text.slice(0, 1600),
+          text: speakText,
           voiceName: preferredVoice,
           voicePitch,
           voiceSpeed,
         }),
       });
       await new Promise<void>((resolve) => {
-        const controller = createVoiceAudioController(ttsRes.audioBase64, voiceSpeed, {
-          audioContext,
-          onAnalyserReady: (analyser) => {
-            setActiveAnalyser(analyser);
+        const controller = createTtsPlaybackController(
+          ttsRes,
+          speakText,
+          voiceSpeed,
+          voicePitch,
+          {
+            audioContext,
+            onAnalyserReady: (analyser) => {
+              setActiveAnalyser(analyser);
+            },
+            onProgress: (snap) => {
+              if (snap.active) {
+                setCoreState(snap.isPlaying ? 'speaking' : emergencyStop ? 'halted' : 'idle');
+              }
+            },
+            onEnded: () => {
+              activeAudioRef.current = null;
+              setActiveAnalyser(null);
+              setAudioLevel(0);
+              setCoreState(emergencyStop ? 'halted' : 'idle');
+              resolve();
+            },
+            onError: () => {
+              activeAudioRef.current = null;
+              setActiveAnalyser(null);
+              setAudioLevel(0);
+              setCoreState(emergencyStop ? 'halted' : 'idle');
+              resolve();
+            },
           },
-          onProgress: (snap) => {
-            if (snap.active) {
-              setCoreState(snap.isPlaying ? 'speaking' : emergencyStop ? 'halted' : 'idle');
-            }
-          },
-          onEnded: () => {
-            activeAudioRef.current = null;
-            setActiveAnalyser(null);
-            setAudioLevel(0);
-            setCoreState(emergencyStop ? 'halted' : 'idle');
-            resolve();
-          },
-          onError: () => {
-            activeAudioRef.current = null;
-            setActiveAnalyser(null);
-            setAudioLevel(0);
-            setCoreState(emergencyStop ? 'halted' : 'idle');
-            resolve();
-          },
-        });
+        );
         activeAudioRef.current = controller;
         controller.play().catch(() => {
           activeAudioRef.current = null;
@@ -623,6 +635,73 @@ export function VoiceView({
                 “{cmd}”
               </button>
             ))}
+          </div>
+
+          {/* Live Radar & Workspace Voice Briefing Mode */}
+          <div className="rounded-lg border border-amber-400/25 bg-[#030A18] p-3 mt-2 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+              <span className="inline-flex items-center gap-1.5 text-amber-200 font-semibold uppercase tracking-wide">
+                <Radar className="w-3.5 h-3.5" />
+                Live Briefing Mode
+              </span>
+              <span className="text-slate-400">
+                {radarRules.filter((r) => r.enabled).length} rules armed · {unreadRadarAlerts} new alerts
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={processing || emergencyStop}
+                onClick={() => {
+                  playStarkCue('pulse');
+                  const snap = latestRadarSnapshot;
+                  const summary = snap
+                    ? `Live radar telemetry for ${snap.locationLabel}: ${snap.tempC ?? 'unknown'}°C, ${snap.condition ?? 'conditions active'}, wind ${snap.windKmh ?? 0} km/h, gusts ${snap.gustKmh ?? 0} km/h, AQI ${snap.usAqi ?? 'unavailable'}, ${snap.stormCount ?? 0} active severe storms globally, ${snap.lightningRatePerMin ?? 0} simulated lightning strikes per minute.`
+                    : 'No live radar snapshot cached yet. Give a general preparedness checklist and advise opening World Radar to sync live telemetry.';
+                  void processTranscript(
+                    `Give me a crisp spoken Earth Radar & weather briefing based on this live snapshot: ${summary}`,
+                  );
+                }}
+                className="text-xs px-3 py-1.5 rounded-md border border-cyan-400/40 bg-cyan-500/15 text-cyan-100 hover:bg-cyan-500/25 disabled:opacity-45 inline-flex items-center gap-1.5"
+              >
+                <Radar className="w-3.5 h-3.5" />
+                Speak Live Radar Brief
+              </button>
+              <button
+                type="button"
+                disabled={processing || emergencyStop}
+                onClick={() => {
+                  playStarkCue('activate');
+                  void processTranscript(
+                    'Give me a concise morning Workspace briefing covering my open tasks, upcoming calendar events, and any urgent emails needing replies.',
+                  );
+                }}
+                className="text-xs px-3 py-1.5 rounded-md border border-emerald-400/40 bg-emerald-500/15 text-emerald-100 hover:bg-emerald-500/25 disabled:opacity-45 inline-flex items-center gap-1.5"
+              >
+                <Volume2 className="w-3.5 h-3.5" />
+                Speak Workspace Brief
+              </button>
+              {radarAlertHistory.length > 0 && (
+                <button
+                  type="button"
+                  disabled={processing || emergencyStop}
+                  onClick={() => {
+                    playStarkCue('pulse');
+                    const latest = radarAlertHistory
+                      .slice(0, 3)
+                      .map((a) => `${a.ruleName} (${a.severity}): ${a.summary}`)
+                      .join(' | ');
+                    void processTranscript(
+                      `Read out and summarize these recent radar threshold alerts in 3 short spoken sentences: ${latest}`,
+                    );
+                  }}
+                  className="text-xs px-3 py-1.5 rounded-md border border-amber-400/40 bg-amber-500/15 text-amber-100 hover:bg-amber-500/25 disabled:opacity-45 inline-flex items-center gap-1.5"
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  Read Active Alerts ({radarAlertHistory.slice(0, 3).length})
+                </button>
+              )}
+            </div>
           </div>
         </div>
 

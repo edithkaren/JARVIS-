@@ -10,6 +10,15 @@ import type {
   SystemNotification,
   WakeStage,
 } from '../types/jarvis';
+import {
+  loadStoredRadarHistory,
+  loadStoredRadarRules,
+  saveStoredRadarHistory,
+  saveStoredRadarRules,
+  type RadarAlertHistoryItem,
+  type RadarAlertRule,
+  type RadarTelemetrySnapshot,
+} from '../lib/radarAlerts';
 
 const HUD_MODE_STORAGE_KEY = 'jarvis_hud_view_mode';
 const HUD_NEON_STORAGE_KEY = 'jarvis_hud_neon_pulse';
@@ -192,9 +201,32 @@ interface JarvisState {
   customWakePhrases: string[];
   wakeSensitivity: number;
   wakeNoiseThreshold: number;
+  wakeMicTelemetry: { peak: number; rms: number; noiseFloor: number };
+  osAwakened: boolean;
+  voiceCommandsEnabled: boolean;
+  voiceCommandsListening: boolean;
+  voiceCommandsBusy: boolean;
+  voiceCommandsPausedReason: '' | 'speaking' | 'voice_studio' | 'halted';
+  voiceCommandsInterim: string;
+  voiceCommandsLastTranscript: string;
+  voiceCommandsLastResult: string;
+  voiceCommandsError: string;
+  voiceCommandsReplyEnabled: boolean;
+  voiceCommandsLastCelebration: { taskId: string; token: number } | null;
+  voiceCommandsUiEvent: {
+    token: number;
+    filter?: 'all' | 'open' | 'in_progress' | 'completed';
+    searchQuery?: string;
+    expandAll?: boolean;
+    focusTaskId?: string | null;
+    expandTaskId?: string | null;
+  } | null;
   audioLevel: number;
   audioBands: number[];
   audioPeakHz: number | null;
+  radarRules: RadarAlertRule[];
+  radarAlertHistory: RadarAlertHistoryItem[];
+  latestRadarSnapshot: RadarTelemetrySnapshot | null;
 
   setActiveScreen: (screen: NavScreen) => void;
   setCoreState: (state: CoreVisualState) => void;
@@ -224,8 +256,43 @@ interface JarvisState {
   setWakeSensitivity: (value: number) => void;
   setWakeNoiseThreshold: (value: number) => void;
   resetWakeCalibration: () => void;
+  setWakeMicTelemetry: (telemetry: { peak: number; rms: number; noiseFloor: number }) => void;
+  resetWakeMicTelemetry: () => void;
+  setOsAwakened: (awakened: boolean) => void;
+  setVoiceCommandsEnabled: (enabled: boolean) => void;
+  setVoiceCommandsState: (patch: {
+    voiceCommandsListening?: boolean;
+    voiceCommandsBusy?: boolean;
+    voiceCommandsPausedReason?: '' | 'speaking' | 'voice_studio' | 'halted';
+    voiceCommandsInterim?: string;
+    voiceCommandsLastTranscript?: string;
+    voiceCommandsLastResult?: string;
+    voiceCommandsError?: string;
+    voiceCommandsReplyEnabled?: boolean;
+  }) => void;
+  toggleVoiceCommandsReply: () => void;
+  resetVoiceCommandsSession: () => void;
+  triggerVoiceTaskCelebration: (taskId: string) => void;
+  pushVoiceCommandsUiEvent: (evt: {
+    filter?: 'all' | 'open' | 'in_progress' | 'completed';
+    searchQuery?: string;
+    expandAll?: boolean;
+    focusTaskId?: string | null;
+    expandTaskId?: string | null;
+  }) => void;
   setAudioTelemetry: (bands: number[], level: number, peakHz: number | null) => void;
   resetAudioTelemetry: () => void;
+  setLatestRadarSnapshot: (snapshot: RadarTelemetrySnapshot | null) => void;
+  addRadarRule: (
+    rule: Omit<RadarAlertRule, 'id' | 'triggerCount' | 'createdAt' | 'lastTriggeredAt'>,
+  ) => RadarAlertRule;
+  toggleRadarRule: (id: string) => void;
+  deleteRadarRule: (id: string) => void;
+  markRadarRuleTriggered: (id: string, atMs: number) => void;
+  recordRadarAlertHistory: (item: RadarAlertHistoryItem) => void;
+  updateRadarAlertHistory: (id: string, patch: Partial<RadarAlertHistoryItem>) => void;
+  ackAllRadarAlerts: () => void;
+  clearRadarHistory: () => void;
 }
 
 export const useJarvisStore = create<JarvisState>((set) => ({
@@ -250,9 +317,25 @@ export const useJarvisStore = create<JarvisState>((set) => ({
   customWakePhrases: ['Wake up JARVIS'],
   wakeSensitivity: initialWakeCalibration.wakeSensitivity,
   wakeNoiseThreshold: initialWakeCalibration.wakeNoiseThreshold,
+  wakeMicTelemetry: { peak: 0, rms: 0, noiseFloor: 0 },
+  osAwakened: false,
+  voiceCommandsEnabled: false,
+  voiceCommandsListening: false,
+  voiceCommandsBusy: false,
+  voiceCommandsPausedReason: '',
+  voiceCommandsInterim: '',
+  voiceCommandsLastTranscript: '',
+  voiceCommandsLastResult: '',
+  voiceCommandsError: '',
+  voiceCommandsReplyEnabled: true,
+  voiceCommandsLastCelebration: null,
+  voiceCommandsUiEvent: null,
   audioLevel: 0,
   audioBands: ZERO_AUDIO_BANDS,
   audioPeakHz: null,
+  radarRules: loadStoredRadarRules(),
+  radarAlertHistory: loadStoredRadarHistory(),
+  latestRadarSnapshot: null,
 
   setActiveScreen: (activeScreen) => set({ activeScreen }),
   setCoreState: (coreState) => set({ coreState }),
@@ -389,8 +472,105 @@ export const useJarvisStore = create<JarvisState>((set) => ({
       wakeNoiseThreshold: DEFAULT_WAKE_NOISE_THRESHOLD,
     });
   },
+  setWakeMicTelemetry: (wakeMicTelemetry) => set({ wakeMicTelemetry }),
+  resetWakeMicTelemetry: () =>
+    set({ wakeMicTelemetry: { peak: 0, rms: 0, noiseFloor: 0 } }),
+  setOsAwakened: (osAwakened) => set({ osAwakened }),
+  setVoiceCommandsEnabled: (voiceCommandsEnabled) =>
+    set(
+      voiceCommandsEnabled
+        ? {
+            voiceCommandsEnabled: true,
+            voiceCommandsError: '',
+          }
+        : {
+            voiceCommandsEnabled: false,
+            voiceCommandsListening: false,
+            voiceCommandsPausedReason: '',
+            voiceCommandsInterim: '',
+          },
+    ),
+  setVoiceCommandsState: (patch) => set((state) => ({ ...state, ...patch })),
+  toggleVoiceCommandsReply: () =>
+    set((state) => ({ voiceCommandsReplyEnabled: !state.voiceCommandsReplyEnabled })),
+  resetVoiceCommandsSession: () =>
+    set({
+      voiceCommandsEnabled: false,
+      voiceCommandsListening: false,
+      voiceCommandsBusy: false,
+      voiceCommandsPausedReason: '',
+      voiceCommandsInterim: '',
+      voiceCommandsLastTranscript: '',
+      voiceCommandsLastResult: '',
+      voiceCommandsError: '',
+      voiceCommandsLastCelebration: null,
+      voiceCommandsUiEvent: null,
+    }),
+  triggerVoiceTaskCelebration: (taskId) =>
+    set({ voiceCommandsLastCelebration: { taskId, token: Date.now() } }),
+  pushVoiceCommandsUiEvent: (evt) =>
+    set({ voiceCommandsUiEvent: { ...evt, token: Date.now() } }),
   setAudioTelemetry: (audioBands, audioLevel, audioPeakHz) =>
     set({ audioBands, audioLevel, audioPeakHz }),
   resetAudioTelemetry: () =>
     set({ audioBands: ZERO_AUDIO_BANDS, audioLevel: 0, audioPeakHz: null }),
+  setLatestRadarSnapshot: (latestRadarSnapshot) => set({ latestRadarSnapshot }),
+  addRadarRule: (input) => {
+    const created: RadarAlertRule = {
+      ...input,
+      id: `rr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      triggerCount: 0,
+      createdAt: Date.now(),
+    };
+    set((state) => {
+      const next = [created, ...state.radarRules].slice(0, 40);
+      saveStoredRadarRules(next);
+      return { radarRules: next };
+    });
+    return created;
+  },
+  toggleRadarRule: (id) =>
+    set((state) => {
+      const next = state.radarRules.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r));
+      saveStoredRadarRules(next);
+      return { radarRules: next };
+    }),
+  deleteRadarRule: (id) =>
+    set((state) => {
+      const next = state.radarRules.filter((r) => r.id !== id);
+      saveStoredRadarRules(next);
+      return { radarRules: next };
+    }),
+  markRadarRuleTriggered: (id, atMs) =>
+    set((state) => {
+      const next = state.radarRules.map((r) =>
+        r.id === id
+          ? { ...r, lastTriggeredAt: atMs, triggerCount: (r.triggerCount || 0) + 1 }
+          : r,
+      );
+      saveStoredRadarRules(next);
+      return { radarRules: next };
+    }),
+  recordRadarAlertHistory: (item) =>
+    set((state) => {
+      const next = [item, ...state.radarAlertHistory].slice(0, 60);
+      saveStoredRadarHistory(next);
+      return { radarAlertHistory: next };
+    }),
+  updateRadarAlertHistory: (id, patch) =>
+    set((state) => {
+      const next = state.radarAlertHistory.map((h) => (h.id === id ? { ...h, ...patch } : h));
+      saveStoredRadarHistory(next);
+      return { radarAlertHistory: next };
+    }),
+  ackAllRadarAlerts: () =>
+    set((state) => {
+      const next = state.radarAlertHistory.map((h) => ({ ...h, acknowledged: true }));
+      saveStoredRadarHistory(next);
+      return { radarAlertHistory: next };
+    }),
+  clearRadarHistory: () => {
+    saveStoredRadarHistory([]);
+    set({ radarAlertHistory: [] });
+  },
 }));

@@ -2,6 +2,22 @@ import { authedFetch } from './apiClient';
 import { playStarkCue } from './starkSound';
 import type { WakeStage } from '../types/jarvis';
 
+export interface WakeMicTelemetry {
+  peak: number;
+  rms: number;
+  noiseFloor: number;
+}
+
+export interface ComputedWakeThresholds {
+  highPassCutoffHz: number;
+  minNoiseFloor: number;
+  effectiveFloor: number;
+  clapThreshold: number;
+  speechGate: number;
+  minHighEnergy: number;
+  sharpAttackRatio: number;
+}
+
 interface WakeDetectorCallbacks {
   customPhrases?: string[];
   sensitivity?: number;
@@ -12,6 +28,7 @@ interface WakeDetectorCallbacks {
     statusText: string;
     transcript?: string;
   }) => void;
+  onAudioLevel?: (telemetry: WakeMicTelemetry) => void;
   onWoken: (transcript: string) => void;
   onError: (message: string) => void;
 }
@@ -23,6 +40,37 @@ function lerp(a: number, b: number, t: number): number {
 function clampUnit(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
   return Math.max(min, Math.min(max, value));
+}
+
+export function computeWakeThresholds(
+  sensitivity: number,
+  noiseThreshold: number,
+  measuredNoiseFloor = 0.015,
+): ComputedWakeThresholds {
+  const s = clampUnit(sensitivity, 0.1, 1.0);
+  const n = clampUnit(noiseThreshold, 0.0, 1.0);
+  const highPassCutoffHz = Math.round(60 + n * 360);
+  const minNoiseFloor = 0.006 + n * 0.054;
+  const effectiveFloor = Math.max(minNoiseFloor, measuredNoiseFloor);
+  const minClapPeak = lerp(0.34, 0.08, s);
+  const noiseMultiplier = lerp(5.6, 2.4, s);
+  const clapThreshold = Math.max(minClapPeak, effectiveFloor * noiseMultiplier);
+  const speechGate = Math.max(
+    0.022 + n * 0.045,
+    effectiveFloor * lerp(2.6, 1.65, s),
+  );
+  const minHighEnergy = lerp(34, 12, s) + n * 14;
+  const sharpAttackRatio = lerp(1.95, 1.28, s);
+
+  return {
+    highPassCutoffHz,
+    minNoiseFloor,
+    effectiveFloor,
+    clapThreshold,
+    speechGate,
+    minHighEnergy,
+    sharpAttackRatio,
+  };
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -107,6 +155,7 @@ export class DoubleClapWakeDetector {
   private noiseFloor = 0.015;
   private prevPeak = 0;
   private lastClapAt = 0;
+  private lastTelemetryAt = 0;
   private phraseWindowActive = false;
   private phraseResolved = false;
 
@@ -145,7 +194,7 @@ export class DoubleClapWakeDetector {
   }
 
   private getHighPassCutoffHz(): number {
-    return Math.round(60 + this.noiseThreshold * 360);
+    return computeWakeThresholds(this.sensitivity, this.noiseThreshold).highPassCutoffHz;
   }
 
   public isRunning(): boolean {
@@ -231,15 +280,24 @@ export class DoubleClapWakeDetector {
 
         const now = performance.now();
 
-        const minNoiseFloor = 0.006 + this.noiseThreshold * 0.054;
-        const effectiveFloor = Math.max(minNoiseFloor, this.noiseFloor);
+        const thresholds = computeWakeThresholds(
+          this.sensitivity,
+          this.noiseThreshold,
+          this.noiseFloor,
+        );
+        const { minNoiseFloor, effectiveFloor } = thresholds;
+
+        if (this.callbacks.onAudioLevel && now - this.lastTelemetryAt >= 68) {
+          this.lastTelemetryAt = now;
+          this.callbacks.onAudioLevel({
+            peak,
+            rms,
+            noiseFloor: effectiveFloor,
+          });
+        }
 
         if (this.stage === 'awaiting_phrase' && this.phraseWindowActive && !this.phraseResolved) {
-          const speechGate = Math.max(
-            0.022 + this.noiseThreshold * 0.045,
-            effectiveFloor * lerp(2.6, 1.65, this.sensitivity),
-          );
-          if (rms > speechGate) {
+          if (rms > thresholds.speechGate) {
             speechSawEnergy = true;
             speechQuietSince = 0;
           } else if (speechSawEnergy) {
@@ -260,19 +318,14 @@ export class DoubleClapWakeDetector {
             this.noiseFloor = Math.max(minNoiseFloor, this.noiseFloor * 0.94 + rms * 0.06);
           }
 
-          const minClapPeak = lerp(0.34, 0.08, this.sensitivity);
-          const noiseMultiplier = lerp(5.6, 2.4, this.sensitivity);
-          const threshold = Math.max(minClapPeak, effectiveFloor * noiseMultiplier);
-          const sharpAttackRatio = lerp(1.95, 1.28, this.sensitivity);
-          const sharpAttack = peak >= Math.max(0.02, this.prevPeak) * sharpAttackRatio;
-          const minHighEnergy = lerp(34, 12, this.sensitivity) + this.noiseThreshold * 14;
+          const sharpAttack = peak >= Math.max(0.02, this.prevPeak) * thresholds.sharpAttackRatio;
           const rmsAboveNoise = rms >= minNoiseFloor * 0.85;
           const debounceOk = now - this.lastClapAt >= 180;
 
           if (
-            peak >= threshold &&
+            peak >= thresholds.clapThreshold &&
             sharpAttack &&
-            highEnergyAvg >= minHighEnergy &&
+            highEnergyAvg >= thresholds.minHighEnergy &&
             rmsAboveNoise &&
             debounceOk
           ) {
@@ -325,6 +378,7 @@ export class DoubleClapWakeDetector {
     }
     this.analyser = null;
     this.stage = 'off';
+    this.callbacks.onAudioLevel?.({ peak: 0, rms: 0, noiseFloor: 0 });
   }
 
   private setStage(
