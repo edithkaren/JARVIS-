@@ -22,6 +22,12 @@ import {
   fetchWeatherForecast,
 } from './src/server/weatherForecast.ts';
 import { fetchWorldRadarTrends } from './src/server/worldTrends.ts';
+import {
+  fetchMarketsOverview,
+  fetchStockQuote,
+  generateMarketAssetAnalysis,
+} from './src/server/markets.ts';
+import { fetchAiProductLaunches } from './src/server/aiLaunches.ts';
 import { executeInSandbox, validateExternalUrl } from './src/server/sandbox.ts';
 import {
   acknowledgeAutomationRuns,
@@ -916,6 +922,106 @@ async function startServer() {
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Unable to load global aerosol telemetry.';
       console.error('Global aerosol error:', msg);
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  // Live Markets: Trending Stocks, Cryptocurrency & Technical Signals
+  app.get('/api/markets', async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    if (emergencyHaltedUsers.has(uid)) {
+      res.status(423).json({ error: 'Emergency stop is active.' });
+      return;
+    }
+
+    const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+    try {
+      const data = await fetchMarketsOverview(forceRefresh);
+      res.json(data);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Unable to load live market data.';
+      console.error('Markets overview error:', msg);
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  app.get('/api/markets/quote', async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    if (emergencyHaltedUsers.has(uid)) {
+      res.status(423).json({ error: 'Emergency stop is active.' });
+      return;
+    }
+
+    const symbol = String(req.query.symbol || '').trim().toUpperCase();
+    if (!/^[A-Z0-9.\-^]{1,12}$/.test(symbol)) {
+      res.status(400).json({ error: 'Provide a valid ticker symbol (1-12 alphanumeric chars).' });
+      return;
+    }
+
+    try {
+      const quote = await fetchStockQuote(symbol);
+      res.json(quote);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : `Unable to fetch quote for ${symbol}.`;
+      res.status(404).json({ error: msg });
+    }
+  });
+
+  app.post('/api/markets/analyze', async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    if (emergencyHaltedUsers.has(uid)) {
+      res.status(423).json({ error: 'Emergency stop is active.' });
+      return;
+    }
+
+    const symbol = String(req.body?.symbol || '').trim().toUpperCase();
+    const name = String(req.body?.name || symbol).trim();
+    const kind = req.body?.kind === 'crypto' ? 'crypto' : 'stock';
+    const price = Number(req.body?.price);
+    if (!symbol || !Number.isFinite(price)) {
+      res.status(400).json({ error: 'Valid symbol and live price are required for analysis.' });
+      return;
+    }
+
+    try {
+      const analysis = await generateMarketAssetAnalysis({
+        symbol,
+        name,
+        kind,
+        price,
+        currency: String(req.body?.currency || 'USD').slice(0, 8),
+        change24hPct: Number.isFinite(Number(req.body?.change24hPct)) ? Number(req.body.change24hPct) : 0,
+        change7dPct: Number.isFinite(Number(req.body?.change7dPct)) ? Number(req.body.change7dPct) : 0,
+        high24h: Number.isFinite(Number(req.body?.high24h)) ? Number(req.body.high24h) : price,
+        low24h: Number.isFinite(Number(req.body?.low24h)) ? Number(req.body.low24h) : price,
+        marketCap: req.body?.marketCap === null || !Number.isFinite(Number(req.body?.marketCap)) ? null : Number(req.body.marketCap),
+        volume24h: req.body?.volume24h === null || !Number.isFinite(Number(req.body?.volume24h)) ? null : Number(req.body.volume24h),
+        rsi14: req.body?.rsi14 === null || !Number.isFinite(Number(req.body?.rsi14)) ? null : Number(req.body.rsi14),
+        smaShort: req.body?.smaShort === null || !Number.isFinite(Number(req.body?.smaShort)) ? null : Number(req.body.smaShort),
+        volatilityPct: Number.isFinite(Number(req.body?.volatilityPct)) ? Number(req.body.volatilityPct) : 0,
+        signal: req.body?.signal === 'bullish' || req.body?.signal === 'bearish' ? req.body.signal : 'neutral',
+      });
+      res.json(analysis);
+    } catch (error) {
+      handleAiError(res, 'Market analysis error', error);
+    }
+  });
+
+  // Live AI Product Launches & Trending Open Models Feed
+  app.get('/api/ai-launches', async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    if (emergencyHaltedUsers.has(uid)) {
+      res.status(423).json({ error: 'Emergency stop is active.' });
+      return;
+    }
+
+    const forceRefresh = req.query.refresh === 'true' || req.query.refresh === '1';
+    try {
+      const data = await fetchAiProductLaunches(forceRefresh);
+      res.json(data);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Unable to load AI product launches.';
+      console.error('AI launches error:', msg);
       res.status(502).json({ error: msg });
     }
   });

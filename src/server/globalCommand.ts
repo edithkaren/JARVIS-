@@ -37,10 +37,10 @@ function tryDeterministicGlobalCommand(
       summary: 'Toggled HUD display mode.',
     };
   }
-  if (/\b(arm wake|disarm wake|toggle wake|clap wake)\b/.test(lower)) {
+  if (/\b(arm wake|disarm wake|toggle wake|voice wake)\b/.test(lower)) {
     return {
       action: 'toggle_wake',
-      summary: 'Toggled 2-clap wake-word listener.',
+      summary: 'Toggled voice wake-word listener.',
     };
   }
 

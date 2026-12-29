@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { ConfirmationModal } from './components/ConfirmationModal';
+import { RightSidebarDock } from './components/RightSidebarDock';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GlobalCommandPalette } from './components/GlobalCommandPalette';
 import { GlobalVoiceCommandListener } from './components/GlobalVoiceCommandListener';
@@ -46,6 +47,12 @@ const TasksView = lazy(() =>
 const VoiceView = lazy(() =>
   import('./components/views/VoiceView').then((m) => ({ default: m.VoiceView })),
 );
+const MarketsView = lazy(() =>
+  import('./components/views/MarketsView').then((m) => ({ default: m.MarketsView })),
+);
+const SuitLabView = lazy(() =>
+  import('./components/views/SuitLabView').then((m) => ({ default: m.SuitLabView })),
+);
 const WorldMonitorView = lazy(() =>
   import('./components/views/WorldMonitorView').then((m) => ({ default: m.WorldMonitorView })),
 );
@@ -89,21 +96,24 @@ import {
   type TtsApiResponse,
   type VoiceAudioController,
 } from './lib/voiceAudio';
-import { DoubleClapWakeDetector } from './lib/wakeDetector';
+import { VoiceWakeDetector } from './lib/wakeDetector';
 import { useJarvisStore } from './store/useJarvisStore';
 import type {
   AgentId,
+  AgentPromptPreset,
   AgentRunRecord,
   AgentSequenceRecord,
   AutomationRecord,
   ChatAttachment,
   ChatMessageRecord,
   ConversationRecord,
+  CryptoPortfolioHolding,
   GroundingSource,
   KnowledgeDocRecord,
   MemoryRecord,
   NavScreen,
   PendingConfirmationAction,
+  SavedWatchlistCity,
   TaskRecord,
   UserProfileRecord,
 } from './types/jarvis';
@@ -177,6 +187,11 @@ function JarvisShell() {
   const resetVoiceCommandsSession = useJarvisStore((s) => s.resetVoiceCommandsSession);
   const triggerVoiceTaskCelebration = useJarvisStore((s) => s.triggerVoiceTaskCelebration);
   const pushVoiceCommandsUiEvent = useJarvisStore((s) => s.pushVoiceCommandsUiEvent);
+  const radarRulesSyncVersion = useJarvisStore((s) => s.radarRulesSyncVersion);
+  const setRadarRulesHydrated = useJarvisStore((s) => s.setRadarRulesHydrated);
+  const setSavedWatchlistHydrated = useJarvisStore((s) => s.setSavedWatchlistHydrated);
+  const setAgentPromptPresetsHydrated = useJarvisStore((s) => s.setAgentPromptPresetsHydrated);
+  const setCryptoPortfolioHydrated = useJarvisStore((s) => s.setCryptoPortfolioHydrated);
 
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -198,7 +213,7 @@ function JarvisShell() {
   const [bootAwakening, setBootAwakening] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
-  const wakeDetectorRef = useRef<DoubleClapWakeDetector | null>(null);
+  const wakeDetectorRef = useRef<VoiceWakeDetector | null>(null);
   const wakeGreetingAudioRef = useRef<VoiceAudioController | null>(null);
   const voiceReplyAudioRef = useRef<VoiceAudioController | null>(null);
   const bootUnlockTimerRef = useRef<number | null>(null);
@@ -296,6 +311,18 @@ function JarvisShell() {
         if (!cancelled) {
           setProfile(prof);
           setCustomWakePhrases(prof.wakePhrases || ['Wake up JARVIS']);
+          if (Array.isArray(prof.savedWatchlist) && prof.savedWatchlist.length > 0) {
+            setSavedWatchlistHydrated(prof.savedWatchlist);
+          }
+          if (Array.isArray(prof.radarRules) && prof.radarRules.length > 0) {
+            setRadarRulesHydrated(prof.radarRules);
+          }
+          if (Array.isArray(prof.agentPromptPresets) && prof.agentPromptPresets.length > 0) {
+            setAgentPromptPresetsHydrated(prof.agentPromptPresets);
+          }
+          if (Array.isArray(prof.cryptoPortfolio) && prof.cryptoPortfolio.length > 0) {
+            setCryptoPortfolioHydrated(prof.cryptoPortfolio);
+          }
           if (prof.emergencyStop) {
             setEmergencyStop(true);
           }
@@ -375,7 +402,56 @@ function JarvisShell() {
     setOsAwakened,
     setWsConnected,
     resetVoiceCommandsSession,
+    setRadarRulesHydrated,
+    setSavedWatchlistHydrated,
+    setAgentPromptPresetsHydrated,
+    setCryptoPortfolioHydrated,
   ]);
+
+  // Persist radar alert rule definitions (add/toggle/delete) to user's cloud profile
+  useEffect(() => {
+    if (!user || radarRulesSyncVersion === 0) return;
+    const latestRules = useJarvisStore.getState().radarRules;
+    void updateUserPreferences(user.uid, { radarRules: latestRules }).catch((err) => {
+      console.error('Failed to sync radar rules:', err);
+    });
+  }, [user, radarRulesSyncVersion]);
+
+  const handleSyncWatchlist = useCallback(
+    async (cities: SavedWatchlistCity[]) => {
+      if (!user) return;
+      try {
+        await updateUserPreferences(user.uid, { savedWatchlist: cities });
+      } catch (err) {
+        console.error('Failed to sync watchlist:', err);
+      }
+    },
+    [user],
+  );
+
+  const handleSyncPresets = useCallback(
+    async (presets: AgentPromptPreset[]) => {
+      if (!user) return;
+      try {
+        await updateUserPreferences(user.uid, { agentPromptPresets: presets });
+      } catch (err) {
+        console.error('Failed to sync agent prompt presets:', err);
+      }
+    },
+    [user],
+  );
+
+  const handleSyncPortfolio = useCallback(
+    async (holdings: CryptoPortfolioHolding[]) => {
+      if (!user) return;
+      try {
+        await updateUserPreferences(user.uid, { cryptoPortfolio: holdings });
+      } catch (err) {
+        console.error('Failed to sync crypto portfolio:', err);
+      }
+    },
+    [user],
+  );
 
   useEffect(() => {
     tasksRef.current = tasks;
@@ -473,7 +549,7 @@ function JarvisShell() {
     };
   }, []);
 
-  // Automatically attempt to arm the double-clap + voice wake listener on the boot screen
+  // Automatically attempt to arm the "Wake up JARVIS" voice wake listener on the boot screen
   useEffect(() => {
     if (!user || osAwakened || emergencyStop) {
       return;
@@ -493,7 +569,7 @@ function JarvisShell() {
     return subscribeMessages(activeConversationId, setMessages);
   }, [user, activeConversationId]);
 
-  // Global Double-Clap + "Wake up JARVIS" Voice Wake Listener
+  // Global "Wake up JARVIS" Voice Wake Listener
   useEffect(() => {
     if (!user || !wakeEnabled || emergencyStop) {
       wakeDetectorRef.current?.stop();
@@ -501,14 +577,13 @@ function JarvisShell() {
       return;
     }
 
-    const detector = new DoubleClapWakeDetector({
+    const detector = new VoiceWakeDetector({
       customPhrases: useJarvisStore.getState().customWakePhrases,
       sensitivity: useJarvisStore.getState().wakeSensitivity,
       noiseThreshold: useJarvisStore.getState().wakeNoiseThreshold,
-      onStateChange: ({ stage, clapCount, statusText, transcript }) => {
+      onStateChange: ({ stage, statusText, transcript }) => {
         setWakeState({
           wakeStage: stage,
-          wakeClapCount: clapCount,
           wakeStatusText: statusText,
           ...(transcript !== undefined ? { wakeTranscript: transcript } : {}),
         });
@@ -545,8 +620,8 @@ function JarvisShell() {
         pushNotification({
           title: 'JARVIS Awakened',
           message: wasLocked
-            ? `Double-clap + "${transcript || 'Wake up JARVIS'}" verified. Hands-free task voice commands are now active.`
-            : `Double-clap + "${transcript || 'Wake up JARVIS'}" verified.`,
+            ? `Voice wake "${transcript || 'Wake up JARVIS'}" verified. Hands-free task voice commands are now active.`
+            : `Voice wake "${transcript || 'Wake up JARVIS'}" verified.`,
           level: 'success',
         });
 
@@ -598,8 +673,7 @@ function JarvisShell() {
         if (isLocked) {
           setWakeState({
             wakeStage: 'error',
-            wakeClapCount: 0,
-            wakeStatusText: msg || 'Click "Arm Microphone & Listen" to enable wake detection.',
+            wakeStatusText: msg || 'Click "Arm Microphone & Listen" to enable voice wake detection.',
           });
         } else {
           pushNotification({
@@ -1525,7 +1599,8 @@ function JarvisShell() {
           onLockJarvis={handleLockJarvis}
         />
 
-        <main className="flex-1 px-3 pb-24 sm:px-4 md:px-6 lg:pb-6 pt-3 max-w-[1640px] w-full mx-auto">
+        <div className="flex-1 flex min-w-0">
+          <main className="flex-1 px-3 pb-24 sm:px-4 md:px-6 lg:pb-6 pt-3 max-w-[1640px] w-full mx-auto min-w-0">
           <div key={activeScreen} className="hud-screen-enter">
           <Suspense fallback={<ViewLoadingFallback />}>
           {activeScreen === 'dashboard' && (
@@ -1549,6 +1624,7 @@ function JarvisShell() {
             <WorldMonitorView
               onMinimizeWindow={() => setActiveScreen('dashboard')}
               onScanRegionIntel={handleQuickDashboardCommand}
+              onSyncWatchlist={handleSyncWatchlist}
             />
           )}
 
@@ -1557,6 +1633,32 @@ function JarvisShell() {
               tasks={tasks}
               mode="full"
               onAnalyzeNews={handleQuickDashboardCommand}
+            />
+          )}
+
+          {activeScreen === 'markets' && (
+            <MarketsView onSyncPortfolio={handleSyncPortfolio} />
+          )}
+
+          {activeScreen === 'suit_lab' && (
+            <SuitLabView
+              onAskJarvis={(prompt) => {
+                void handleQuickDashboardCommand(prompt);
+              }}
+              onCreateBuildTask={async (title, description) => {
+                await createTaskRecord({
+                  title,
+                  description,
+                  priority: 'medium',
+                  dueAt: '',
+                  agentId: 'coding',
+                });
+                pushNotification({
+                  title: 'Suit build task queued',
+                  message: title,
+                  level: 'success',
+                });
+              }}
             />
           )}
 
@@ -1582,7 +1684,11 @@ function JarvisShell() {
           )}
 
           {activeScreen === 'agents' && (
-            <AgentsView agentRuns={agentRuns} memories={memories} />
+            <AgentsView
+              agentRuns={agentRuns}
+              memories={memories}
+              onSyncPresets={handleSyncPresets}
+            />
           )}
 
           {activeScreen === 'automation' && (
@@ -1641,7 +1747,29 @@ function JarvisShell() {
           )}
           </Suspense>
           </div>
-        </main>
+          </main>
+
+          <RightSidebarDock
+            onOpenSuitLabWindow={() => setActiveScreen('suit_lab')}
+            onAnalyzeLaunch={(prompt) => {
+              void handleQuickDashboardCommand(prompt);
+            }}
+            onCreateBuildTask={async (title, description) => {
+              await createTaskRecord({
+                title,
+                description,
+                priority: 'medium',
+                dueAt: '',
+                agentId: 'coding',
+              });
+              pushNotification({
+                title: 'Suit build task queued',
+                message: title,
+                level: 'success',
+              });
+            }}
+          />
+        </div>
 
         <SpatialDock
           openTasksCount={openTasksCount}

@@ -395,7 +395,7 @@ export function SettingsView({
       playStarkCue('confirm');
       pushNotification({
         title: 'Wake phrases saved',
-        message: `${normalized.length} activation phrase${normalized.length > 1 ? 's' : ''} active after double-clap.`,
+        message: `${normalized.length} voice wake phrase${normalized.length > 1 ? 's' : ''} active.`,
         level: 'success',
       });
     } catch (err) {
@@ -811,8 +811,8 @@ export function SettingsView({
               Custom Wake Word Editor
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Customize or record activation phrases recognized immediately after your double-clap
-              signal (in addition to &ldquo;Wake up JARVIS&rdquo;).
+              Customize or record voice wake phrases to awaken JARVIS hands-free (in addition to
+              &ldquo;Wake up JARVIS&rdquo;).
             </p>
           </div>
           <span className="text-xs font-mono tabular-nums text-cyan-300">

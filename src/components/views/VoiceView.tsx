@@ -49,7 +49,6 @@ export function VoiceView({
   const pushNotification = useJarvisStore((s) => s.pushNotification);
   const wakeEnabled = useJarvisStore((s) => s.wakeEnabled);
   const wakeStage = useJarvisStore((s) => s.wakeStage);
-  const wakeClapCount = useJarvisStore((s) => s.wakeClapCount);
   const wakeTranscript = useJarvisStore((s) => s.wakeTranscript);
   const wakeStatusText = useJarvisStore((s) => s.wakeStatusText);
   const customWakePhrases = useJarvisStore((s) => s.customWakePhrases);
@@ -92,7 +91,7 @@ export function VoiceView({
         {
           id: `wake_${Date.now()}`,
           speaker: 'JARVIS',
-          text: `JARVIS online and at your service. Double-clap + "${matchedPhrase}" verified.`,
+          text: `JARVIS online and at your service. Voice wake "${matchedPhrase}" verified.`,
           agent: 'Voice Wake Protocol',
         },
       ]);
@@ -519,11 +518,11 @@ export function VoiceView({
             </button>
           </div>
 
-          {/* Double-Clap + "Wake up JARVIS" Voice Protocol */}
+          {/* Direct Voice Wake Protocol ("Wake up JARVIS") */}
           <div className="pt-3 border-t border-cyan-500/15 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="text-xs font-medium text-slate-200">
-                Two-Clap + Voice Wake-Up
+                Voice Wake-Up (&ldquo;{customWakePhrases[0] || 'Wake up JARVIS'}&rdquo;)
               </div>
               <button
                 type="button"
@@ -538,51 +537,37 @@ export function VoiceView({
                     : 'border border-cyan-500/30 text-slate-300 hover:bg-cyan-500/10'
                 } disabled:opacity-45`}
               >
-                {wakeEnabled ? 'Disarm Wake Listener' : 'Arm 2-Clap Wake'}
+                {wakeEnabled ? 'Disarm Voice Wake' : 'Arm Voice Wake'}
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-2 text-[11px] font-mono">
-              <div
-                className={`rounded-md border px-2.5 py-1.5 text-center transition-colors ${
-                  wakeClapCount >= 1
-                    ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-200'
-                    : 'border-cyan-500/15 bg-[#02060D] text-slate-500'
-                }`}
-              >
-                1. Clap 1
-              </div>
-              <div
-                className={`rounded-md border px-2.5 py-1.5 text-center transition-colors ${
-                  wakeClapCount >= 2
-                    ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-200'
-                    : 'border-cyan-500/15 bg-[#02060D] text-slate-500'
-                }`}
-              >
-                2. Clap 2
-              </div>
-              <div
-                className={`rounded-md border px-2.5 py-1.5 text-center truncate transition-colors ${
-                  wakeStage === 'woken'
-                    ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
-                    : wakeStage === 'awaiting_phrase' || wakeStage === 'verifying'
-                      ? 'border-amber-400/60 bg-amber-500/15 text-amber-200'
+            <div
+              className={`rounded-md border px-3 py-2 text-[11px] font-mono text-center truncate transition-colors ${
+                wakeStage === 'woken'
+                  ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
+                  : wakeStage === 'awaiting_phrase' || wakeStage === 'verifying'
+                    ? 'border-amber-400/60 bg-amber-500/15 text-amber-200'
+                    : wakeEnabled
+                      ? 'border-cyan-400/55 bg-cyan-500/12 text-cyan-200'
                       : 'border-cyan-500/15 bg-[#02060D] text-slate-500'
-                }`}
-                title={customWakePhrases.join(', ')}
-              >
-                3. &ldquo;{customWakePhrases[0] || 'Wake up JARVIS'}&rdquo;
-              </div>
+              }`}
+              title={customWakePhrases.join(', ')}
+            >
+              {wakeStage === 'woken'
+                ? 'Voice Wake Verified — JARVIS Online'
+                : wakeEnabled
+                  ? `Listening for "${customWakePhrases[0] || 'Wake up JARVIS'}"`
+                  : `Standby — Say "${customWakePhrases[0] || 'Wake up JARVIS'}" once armed`}
             </div>
 
             <div className="text-[11px] font-mono text-slate-400">
               {wakeEnabled
                 ? wakeStatusText
-                : `Arm listener, clap twice cleanly, then say "${customWakePhrases[0] || 'Wake up JARVIS'}"${
+                : `Arm listener and say "${customWakePhrases[0] || 'Wake up JARVIS'}"${
                     customWakePhrases.length > 1
                       ? ` (+${customWakePhrases.length - 1} custom)`
                       : ''
-                  }.`}
+                  } to wake JARVIS hands-free.`}
             </div>
 
             <WakeCalibrationSliders compact />

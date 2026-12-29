@@ -12,10 +12,7 @@ export interface ComputedWakeThresholds {
   highPassCutoffHz: number;
   minNoiseFloor: number;
   effectiveFloor: number;
-  clapThreshold: number;
   speechGate: number;
-  minHighEnergy: number;
-  sharpAttackRatio: number;
 }
 
 interface WakeDetectorCallbacks {
@@ -24,7 +21,6 @@ interface WakeDetectorCallbacks {
   noiseThreshold?: number;
   onStateChange: (state: {
     stage: WakeStage;
-    clapCount: number;
     statusText: string;
     transcript?: string;
   }) => void;
@@ -52,24 +48,16 @@ export function computeWakeThresholds(
   const highPassCutoffHz = Math.round(60 + n * 360);
   const minNoiseFloor = 0.006 + n * 0.054;
   const effectiveFloor = Math.max(minNoiseFloor, measuredNoiseFloor);
-  const minClapPeak = lerp(0.34, 0.08, s);
-  const noiseMultiplier = lerp(5.6, 2.4, s);
-  const clapThreshold = Math.max(minClapPeak, effectiveFloor * noiseMultiplier);
   const speechGate = Math.max(
-    0.022 + n * 0.045,
-    effectiveFloor * lerp(2.6, 1.65, s),
+    0.018 + n * 0.045,
+    effectiveFloor * lerp(2.8, 1.5, s),
   );
-  const minHighEnergy = lerp(34, 12, s) + n * 14;
-  const sharpAttackRatio = lerp(1.95, 1.28, s);
 
   return {
     highPassCutoffHz,
     minNoiseFloor,
     effectiveFloor,
-    clapThreshold,
     speechGate,
-    minHighEnergy,
-    sharpAttackRatio,
   };
 }
 
@@ -84,6 +72,7 @@ interface SpeechRecognitionResultLike {
 }
 
 interface SpeechRecognitionEventLike {
+  resultIndex?: number;
   results: {
     length: number;
     [index: number]: SpeechRecognitionResultLike;
@@ -133,19 +122,18 @@ export function matchesWakePhrase(raw: string, customPhrases: string[] = []): bo
   return false;
 }
 
-export class DoubleClapWakeDetector {
+export class VoiceWakeDetector {
   private callbacks: WakeDetectorCallbacks;
   private stream: MediaStream | null = null;
   private audioCtx: AudioContext | null = null;
   private highPassFilter: BiquadFilterNode | null = null;
   private analyser: AnalyserNode | null = null;
   private sampleTimer: number | null = null;
-  private clapResetTimer: number | null = null;
-  private phraseDeadlineTimer: number | null = null;
-  private phraseClipTimer: number | null = null;
+  private speechRestartTimer: number | null = null;
   private rearmsTimer: number | null = null;
+  private clipTimer: number | null = null;
   private speechRecognition: SpeechRecognitionInstanceLike | null = null;
-  private phraseRecorder: MediaRecorder | null = null;
+  private fallbackRecorder: MediaRecorder | null = null;
 
   private running = false;
   private stage: WakeStage = 'off';
@@ -153,11 +141,11 @@ export class DoubleClapWakeDetector {
   private sensitivity = 0.65;
   private noiseThreshold = 0.35;
   private noiseFloor = 0.015;
-  private prevPeak = 0;
-  private lastClapAt = 0;
   private lastTelemetryAt = 0;
-  private phraseWindowActive = false;
-  private phraseResolved = false;
+  private speechApiActive = false;
+  private wakeCooldownUntil = 0;
+  private fallbackCapturing = false;
+  private fallbackVerifying = false;
 
   constructor(callbacks: WakeDetectorCallbacks) {
     this.callbacks = callbacks;
@@ -201,6 +189,10 @@ export class DoubleClapWakeDetector {
     return this.running;
   }
 
+  private getPromptPhrase(): string {
+    return this.customPhrases[0] || 'Wake up JARVIS';
+  }
+
   public async start(): Promise<void> {
     if (this.running) return;
     try {
@@ -241,25 +233,21 @@ export class DoubleClapWakeDetector {
       this.analyser = analyser;
       this.running = true;
       this.noiseFloor = Math.max(0.015, 0.006 + this.noiseThreshold * 0.054);
-      this.prevPeak = 0;
-      this.lastClapAt = 0;
+      this.wakeCooldownUntil = 0;
 
-      this.setStage('armed', 0, 'Listening for 2 claps...');
+      const promptPhrase = this.getPromptPhrase();
+      this.setStage('armed', `Listening for "${promptPhrase}"...`);
+
+      // Start continuous low-latency Web Speech API recognition
+      this.startSpeechRecognition();
 
       const timeBuf = new Float32Array(analyser.fftSize);
-      const freqBuf = new Uint8Array(analyser.frequencyBinCount);
-      const sampleRate = audioCtx.sampleRate || 48000;
-      const binHz = sampleRate / analyser.fftSize;
-      const highStartBin = Math.max(1, Math.floor(1100 / binHz));
-
-      let speechSawEnergy = false;
       let speechQuietSince = 0;
 
       this.sampleTimer = window.setInterval(() => {
         if (!this.running || !this.analyser) return;
 
         this.analyser.getFloatTimeDomainData(timeBuf);
-        this.analyser.getByteFrequencyData(freqBuf);
 
         let peak = 0;
         let sumSq = 0;
@@ -270,16 +258,7 @@ export class DoubleClapWakeDetector {
         }
         const rms = Math.sqrt(sumSq / timeBuf.length);
 
-        let highSum = 0;
-        let highCount = 0;
-        for (let i = highStartBin; i < Math.min(freqBuf.length, highStartBin + 120); i++) {
-          highSum += freqBuf[i];
-          highCount++;
-        }
-        const highEnergyAvg = highCount > 0 ? highSum / highCount : 0;
-
         const now = performance.now();
-
         const thresholds = computeWakeThresholds(
           this.sensitivity,
           this.noiseThreshold,
@@ -296,55 +275,40 @@ export class DoubleClapWakeDetector {
           });
         }
 
-        if (this.stage === 'awaiting_phrase' && this.phraseWindowActive && !this.phraseResolved) {
-          if (rms > thresholds.speechGate) {
-            speechSawEnergy = true;
+        if (rms < effectiveFloor * 2.0) {
+          this.noiseFloor = Math.max(minNoiseFloor, this.noiseFloor * 0.95 + rms * 0.05);
+        }
+
+        // If Web Speech API is unavailable, fall back to VAD-triggered clip transcription
+        if (
+          !this.speechApiActive &&
+          now >= this.wakeCooldownUntil &&
+          !this.fallbackVerifying &&
+          this.stage !== 'woken'
+        ) {
+          if (rms >= thresholds.speechGate) {
             speechQuietSince = 0;
-          } else if (speechSawEnergy) {
+            if (!this.fallbackCapturing) {
+              this.startFallbackClip();
+            }
+          } else if (this.fallbackCapturing) {
             if (speechQuietSince === 0) {
               speechQuietSince = now;
-            } else if (now - speechQuietSince > 950) {
-              speechSawEnergy = false;
+            } else if (now - speechQuietSince > 850) {
               speechQuietSince = 0;
-              this.finishPhraseClipForStt();
+              this.stopFallbackClip();
             }
           }
-          this.prevPeak = peak;
-          return;
         }
-
-        if (this.stage === 'armed' || this.stage === 'clap_1') {
-          if (rms < effectiveFloor * 2.1) {
-            this.noiseFloor = Math.max(minNoiseFloor, this.noiseFloor * 0.94 + rms * 0.06);
-          }
-
-          const sharpAttack = peak >= Math.max(0.02, this.prevPeak) * thresholds.sharpAttackRatio;
-          const rmsAboveNoise = rms >= minNoiseFloor * 0.85;
-          const debounceOk = now - this.lastClapAt >= 180;
-
-          if (
-            peak >= thresholds.clapThreshold &&
-            sharpAttack &&
-            highEnergyAvg >= thresholds.minHighEnergy &&
-            rmsAboveNoise &&
-            debounceOk
-          ) {
-            this.lastClapAt = now;
-            this.handleClapImpulse();
-          }
-        }
-
-        this.prevPeak = peak;
-      }, 28);
+      }, 40);
     } catch (err) {
       this.stop();
       const message =
         err instanceof Error
           ? err.message
-          : 'Microphone access required for double-clap wake-up.';
+          : 'Microphone access required for voice wake-up.';
       this.callbacks.onStateChange({
         stage: 'error',
-        clapCount: 0,
         statusText: message,
       });
       this.callbacks.onError(message);
@@ -354,7 +318,8 @@ export class DoubleClapWakeDetector {
   public stop(): void {
     this.running = false;
     this.clearTimers();
-    this.cleanupPhraseListeners();
+    this.stopSpeechRecognition();
+    this.abortFallbackRecorder();
 
     if (this.sampleTimer !== null) {
       window.clearInterval(this.sampleTimer);
@@ -381,116 +346,129 @@ export class DoubleClapWakeDetector {
     this.callbacks.onAudioLevel?.({ peak: 0, rms: 0, noiseFloor: 0 });
   }
 
-  private setStage(
-    stage: WakeStage,
-    clapCount: number,
-    statusText: string,
-    transcript?: string,
-  ): void {
+  private setStage(stage: WakeStage, statusText: string, transcript?: string): void {
     this.stage = stage;
-    this.callbacks.onStateChange({ stage, clapCount, statusText, transcript });
+    this.callbacks.onStateChange({ stage, statusText, transcript });
   }
 
   private clearTimers(): void {
-    if (this.clapResetTimer !== null) {
-      window.clearTimeout(this.clapResetTimer);
-      this.clapResetTimer = null;
-    }
-    if (this.phraseDeadlineTimer !== null) {
-      window.clearTimeout(this.phraseDeadlineTimer);
-      this.phraseDeadlineTimer = null;
-    }
-    if (this.phraseClipTimer !== null) {
-      window.clearTimeout(this.phraseClipTimer);
-      this.phraseClipTimer = null;
+    if (this.speechRestartTimer !== null) {
+      window.clearTimeout(this.speechRestartTimer);
+      this.speechRestartTimer = null;
     }
     if (this.rearmsTimer !== null) {
       window.clearTimeout(this.rearmsTimer);
       this.rearmsTimer = null;
     }
-  }
-
-  private handleClapImpulse(): void {
-    if (this.stage === 'armed') {
-      playStarkCue('nav');
-      this.setStage('clap_1', 1, 'Clap 1/2 detected — clap once more');
-      if (this.clapResetTimer !== null) {
-        window.clearTimeout(this.clapResetTimer);
-      }
-      this.clapResetTimer = window.setTimeout(() => {
-        if (this.running && this.stage === 'clap_1') {
-          this.setStage('armed', 0, 'Listening for 2 claps...');
-        }
-      }, 1600);
-      return;
-    }
-
-    if (this.stage === 'clap_1') {
-      if (this.clapResetTimer !== null) {
-        window.clearTimeout(this.clapResetTimer);
-        this.clapResetTimer = null;
-      }
-      playStarkCue('pulse');
-      this.enterPhraseWindow();
+    if (this.clipTimer !== null) {
+      window.clearTimeout(this.clipTimer);
+      this.clipTimer = null;
     }
   }
 
-  private enterPhraseWindow(): void {
-    if (!this.running || !this.stream) return;
-    this.phraseWindowActive = true;
-    this.phraseResolved = false;
-    const promptPhrase = this.customPhrases[0] || 'Wake up JARVIS';
-    this.setStage(
-      'awaiting_phrase',
-      2,
-      `2/2 Claps confirmed — say "${promptPhrase}"`,
-    );
-
-    // Engine A: Low-latency Web Speech API recognition (Chrome/Edge/Safari)
+  private startSpeechRecognition(): void {
     const SpeechCtor =
       (window as unknown as { SpeechRecognition?: SpeechRecognitionCtor }).SpeechRecognition ||
       (window as unknown as { webkitSpeechRecognition?: SpeechRecognitionCtor })
         .webkitSpeechRecognition;
 
-    if (SpeechCtor) {
-      try {
-        const rec = new SpeechCtor();
-        rec.lang = 'en-US';
-        rec.continuous = true;
-        rec.interimResults = true;
-        rec.onresult = (event) => {
-          if (this.phraseResolved || !this.running) return;
-          let fullText = '';
-          for (let i = 0; i < event.results.length; i++) {
-            fullText += ` ${event.results[i][0]?.transcript || ''}`;
-          }
-          if (matchesWakePhrase(fullText, this.customPhrases)) {
-            this.confirmWake(fullText.trim());
-          }
-        };
-        rec.onerror = () => undefined;
-        rec.start();
-        this.speechRecognition = rec;
-      } catch {
-        this.speechRecognition = null;
-      }
+    if (!SpeechCtor || !this.running) {
+      this.speechApiActive = false;
+      return;
     }
 
-    // Engine B: Parallel MediaRecorder clip -> Gemini /api/voice/transcribe fallback
+    try {
+      const rec = new SpeechCtor();
+      rec.lang = 'en-US';
+      rec.continuous = true;
+      rec.interimResults = true;
+      this.speechApiActive = true;
+
+      rec.onresult = (event) => {
+        if (!this.running || performance.now() < this.wakeCooldownUntil) return;
+        const startIdx = typeof event.resultIndex === 'number' ? Math.max(0, event.resultIndex - 1) : 0;
+        let combined = '';
+        for (let i = startIdx; i < event.results.length; i++) {
+          combined += ` ${event.results[i][0]?.transcript || ''}`;
+        }
+        const trimmed = combined.trim();
+        if (!trimmed) return;
+
+        if (matchesWakePhrase(trimmed, this.customPhrases)) {
+          this.confirmWake(trimmed);
+        } else if (this.stage === 'armed') {
+          this.setStage('awaiting_phrase', `Listening for "${this.getPromptPhrase()}"...`, trimmed);
+        }
+      };
+
+      rec.onerror = () => {
+        this.speechApiActive = false;
+      };
+
+      rec.onend = () => {
+        this.speechRecognition = null;
+        if (this.running && this.speechApiActive) {
+          if (this.speechRestartTimer !== null) {
+            window.clearTimeout(this.speechRestartTimer);
+          }
+          this.speechRestartTimer = window.setTimeout(() => {
+            if (this.running) {
+              this.startSpeechRecognition();
+            }
+          }, 350);
+        }
+      };
+
+      rec.start();
+      this.speechRecognition = rec;
+    } catch {
+      this.speechApiActive = false;
+      this.speechRecognition = null;
+    }
+  }
+
+  private stopSpeechRecognition(): void {
+    this.speechApiActive = false;
+    if (this.speechRecognition) {
+      try {
+        this.speechRecognition.onend = null;
+        this.speechRecognition.abort();
+      } catch {
+        // Ignore abort error
+      }
+      this.speechRecognition = null;
+    }
+  }
+
+  private startFallbackClip(): void {
+    if (!this.running || !this.stream || this.fallbackCapturing || this.fallbackVerifying) return;
     try {
       const recorder = new MediaRecorder(this.stream);
       const chunks: BlobPart[] = [];
+      this.fallbackCapturing = true;
+      this.setStage('awaiting_phrase', `Voice detected — checking for "${this.getPromptPhrase()}"...`);
+
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) chunks.push(e.data);
       };
+
       recorder.onstop = async () => {
-        if (this.phraseResolved || !this.running) return;
+        this.fallbackCapturing = false;
+        this.fallbackRecorder = null;
+        if (this.clipTimer !== null) {
+          window.clearTimeout(this.clipTimer);
+          this.clipTimer = null;
+        }
+        if (!this.running || performance.now() < this.wakeCooldownUntil) return;
+
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-        if (blob.size < 500) {
-          this.failPhraseWindow('No speech detected — listening for 2 claps...');
+        if (blob.size < 600) {
+          this.setStage('armed', `Listening for "${this.getPromptPhrase()}"...`);
           return;
         }
-        this.setStage('verifying', 2, `Verifying "${promptPhrase}" command...`);
+
+        this.fallbackVerifying = true;
+        this.setStage('verifying', `Verifying "${this.getPromptPhrase()}"...`);
         try {
           const buf = await blob.arrayBuffer();
           let binary = '';
@@ -505,108 +483,77 @@ export class DoubleClapWakeDetector {
               mimeType: recorder.mimeType || 'audio/webm',
             }),
           });
-          if (this.phraseResolved || !this.running) return;
+          if (!this.running) return;
           if (matchesWakePhrase(stt.transcript, this.customPhrases)) {
             this.confirmWake(stt.transcript);
           } else {
-            this.failPhraseWindow(
+            this.setStage(
+              'armed',
               stt.transcript
-                ? `Heard "${stt.transcript}" — listening for 2 claps...`
-                : 'Phrase not recognized — listening for 2 claps...',
+                ? `Heard "${stt.transcript}" — say "${this.getPromptPhrase()}"`
+                : `Listening for "${this.getPromptPhrase()}"...`,
               stt.transcript,
             );
           }
         } catch {
-          if (!this.phraseResolved && this.running) {
-            this.failPhraseWindow('Could not verify phrase — listening for 2 claps...');
+          if (this.running) {
+            this.setStage('armed', `Listening for "${this.getPromptPhrase()}"...`);
           }
+        } finally {
+          this.fallbackVerifying = false;
         }
       };
-      this.phraseRecorder = recorder;
+
+      this.fallbackRecorder = recorder;
       recorder.start();
+      this.clipTimer = window.setTimeout(() => {
+        this.stopFallbackClip();
+      }, 3600);
     } catch {
-      this.phraseRecorder = null;
+      this.fallbackCapturing = false;
+      this.fallbackRecorder = null;
     }
-
-    // Auto-stop fallback clip after 4.2s if Web Speech hasn't resolved yet
-    this.phraseClipTimer = window.setTimeout(() => {
-      if (!this.phraseResolved && this.running) {
-        this.finishPhraseClipForStt();
-      }
-    }, 4200);
-
-    // Hard timeout at 7.0s
-    this.phraseDeadlineTimer = window.setTimeout(() => {
-      if (!this.phraseResolved && this.running) {
-        this.failPhraseWindow('Wake phrase timed out — listening for 2 claps...');
-      }
-    }, 7000);
   }
 
-  private finishPhraseClipForStt(): void {
-    if (this.phraseRecorder && this.phraseRecorder.state !== 'inactive') {
+  private stopFallbackClip(): void {
+    if (this.fallbackRecorder && this.fallbackRecorder.state !== 'inactive') {
       try {
-        this.phraseRecorder.stop();
+        this.fallbackRecorder.stop();
       } catch {
         // Ignore stop error
       }
     }
   }
 
-  private cleanupPhraseListeners(): void {
-    this.phraseWindowActive = false;
-    if (this.speechRecognition) {
+  private abortFallbackRecorder(): void {
+    this.fallbackCapturing = false;
+    this.fallbackVerifying = false;
+    if (this.fallbackRecorder && this.fallbackRecorder.state !== 'inactive') {
       try {
-        this.speechRecognition.abort();
-      } catch {
-        // Ignore abort error
-      }
-      this.speechRecognition = null;
-    }
-    if (this.phraseRecorder && this.phraseRecorder.state !== 'inactive') {
-      try {
-        this.phraseRecorder.stop();
+        this.fallbackRecorder.onstop = null;
+        this.fallbackRecorder.stop();
       } catch {
         // Ignore stop error
       }
     }
-    this.phraseRecorder = null;
-  }
-
-  private failPhraseWindow(statusText: string, transcript?: string): void {
-    this.phraseResolved = true;
-    if (this.phraseDeadlineTimer !== null) {
-      window.clearTimeout(this.phraseDeadlineTimer);
-      this.phraseDeadlineTimer = null;
-    }
-    if (this.phraseClipTimer !== null) {
-      window.clearTimeout(this.phraseClipTimer);
-      this.phraseClipTimer = null;
-    }
-    this.cleanupPhraseListeners();
-    this.setStage('armed', 0, statusText, transcript);
+    this.fallbackRecorder = null;
   }
 
   private confirmWake(transcript: string): void {
-    if (this.phraseResolved) return;
-    this.phraseResolved = true;
-    if (this.phraseDeadlineTimer !== null) {
-      window.clearTimeout(this.phraseDeadlineTimer);
-      this.phraseDeadlineTimer = null;
-    }
-    if (this.phraseClipTimer !== null) {
-      window.clearTimeout(this.phraseClipTimer);
-      this.phraseClipTimer = null;
-    }
-    this.cleanupPhraseListeners();
+    if (performance.now() < this.wakeCooldownUntil) return;
+    this.wakeCooldownUntil = performance.now() + 4000;
+    this.abortFallbackRecorder();
 
     playStarkCue('confirm');
-    this.setStage('woken', 2, 'JARVIS awakened — ready for command', transcript);
+    this.setStage('woken', 'JARVIS awakened — ready for command', transcript);
     this.callbacks.onWoken(transcript);
 
+    if (this.rearmsTimer !== null) {
+      window.clearTimeout(this.rearmsTimer);
+    }
     this.rearmsTimer = window.setTimeout(() => {
       if (this.running && this.stage === 'woken') {
-        this.setStage('armed', 0, 'Listening for 2 claps...');
+        this.setStage('armed', `Listening for "${this.getPromptPhrase()}"...`);
       }
     }, 3500);
   }

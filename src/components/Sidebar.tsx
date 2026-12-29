@@ -11,11 +11,13 @@ import {
   Plug,
   Radio,
   Settings,
+  TrendingUp,
   Volume2,
   VolumeX,
   Workflow,
   Zap,
 } from 'lucide-react';
+import { AiLaunchesSidebarWindow } from './AiLaunchesSidebarWindow';
 import { playStarkCue } from '../lib/starkSound';
 import { useJarvisStore } from '../store/useJarvisStore';
 import type { NavScreen } from '../types/jarvis';
@@ -35,6 +37,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'Command Center', icon: LayoutDashboard },
+  { id: 'markets', label: 'Markets & Crypto', icon: TrendingUp },
   { id: 'live_feed', label: 'Live Feed', icon: Radio },
   { id: 'voice', label: 'AI Core & Voice', icon: Mic },
   { id: 'agents', label: 'Agents', icon: Bot },
@@ -148,8 +151,14 @@ export function Sidebar({
         })}
       </nav>
 
-      {/* Sidebar Voice Status Module */}
+      {/* Sidebar AI Product Launches & Voice Status Modules */}
       <div className="p-3 border-t border-cyan-500/15 space-y-2.5">
+        <AiLaunchesSidebarWindow
+          variant="embedded"
+          onAnalyzeLaunch={() => {
+            setActiveScreen('chat');
+          }}
+        />
         <div className="hud-panel rounded-xl p-3.5 space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold tracking-wider uppercase text-cyan-200">
@@ -238,7 +247,7 @@ export function Sidebar({
               }}
               className="text-[11px] text-slate-400 hover:text-cyan-300 transition-colors disabled:opacity-45"
             >
-              {wakeEnabled ? '2-Clap Wake Armed' : 'Tap to Arm Wake'}
+              {wakeEnabled ? 'Voice Wake Armed' : 'Tap to Arm Wake'}
             </button>
           </div>
         </div>

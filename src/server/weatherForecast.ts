@@ -30,6 +30,38 @@ let radarCache: { data: SatelliteRadarManifest; expiresAt: number } | null = nul
 let globalAqiCache: { data: GlobalAqiResponse; expiresAt: number } | null = null;
 let synopticCache: { data: GlobalSynopticResponse; expiresAt: number } | null = null;
 let aerosolCache: { data: GlobalAerosolResponse; expiresAt: number } | null = null;
+let synopticInFlight: Promise<GlobalSynopticResponse> | null = null;
+let aerosolInFlight: Promise<GlobalAerosolResponse> | null = null;
+
+async function fetchJsonWithRetry(
+  url: string,
+  timeoutMs = 15000,
+  retries = 1,
+): Promise<unknown> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      const res = await fetch(url, {
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) {
+        if (attempt < retries && res.status >= 500) {
+          await new Promise((resolve) => setTimeout(resolve, 450 * (attempt + 1)));
+          continue;
+        }
+        throw new Error(`Upstream HTTP ${res.status}`);
+      }
+      return (await res.json()) as unknown;
+    } catch (error) {
+      lastError = error;
+      if (attempt < retries) {
+        await new Promise((resolve) => setTimeout(resolve, 450 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Upstream request failed.');
+}
 
 const GLOBAL_AQI_CITIES = [
   { id: 'delhi', code: 'DEL', name: 'New Delhi', country: 'India', lat: 28.6139, lon: 77.209 },
@@ -724,35 +756,54 @@ export async function fetchGlobalSynopticData(
   if (!forceRefresh && synopticCache && synopticCache.expiresAt > now) {
     return { ...synopticCache.data, cached: true };
   }
+  if (!forceRefresh && synopticInFlight) {
+    return synopticInFlight;
+  }
 
-  const pLats: string[] = [];
-  const pLons: string[] = [];
-  for (const la of SYNOPTIC_LATS) {
-    for (const lo of SYNOPTIC_LONS) {
-      pLats.push(String(la));
-      pLons.push(String(lo));
+  const run = async (): Promise<GlobalSynopticResponse> => {
+    const pLats: string[] = [];
+    const pLons: string[] = [];
+    for (const la of SYNOPTIC_LATS) {
+      for (const lo of SYNOPTIC_LONS) {
+        pLats.push(String(la));
+        pLons.push(String(lo));
+      }
     }
-  }
 
-  const url =
-    `https://api.open-meteo.com/v1/forecast?latitude=${pLats.join(',')}&longitude=${pLons.join(',')}` +
-    '&current=pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m,weather_code,precipitation' +
-    '&hourly=pressure_msl,wind_speed_10m,wind_direction_10m,weather_code&forecast_hours=12&timezone=GMT';
+    // Split the 60-point grid into 2 parallel batches and trim unused hourly fields
+    // to keep Open-Meteo responses fast and resilient against timeouts.
+    const chunkSize = 30;
+    const chunks: Array<{ lats: string[]; lons: string[] }> = [];
+    for (let i = 0; i < pLats.length; i += chunkSize) {
+      chunks.push({
+        lats: pLats.slice(i, i + chunkSize),
+        lons: pLons.slice(i, i + chunkSize),
+      });
+    }
 
-  const res = await fetch(url, {
-    signal: AbortSignal.timeout(8500),
-    headers: { Accept: 'application/json' },
-  });
+    let rows: unknown[] = [];
+    try {
+      const batchResults = await Promise.all(
+        chunks.map((chunk) => {
+          const url =
+            `https://api.open-meteo.com/v1/forecast?latitude=${chunk.lats.join(',')}&longitude=${chunk.lons.join(',')}` +
+            '&current=pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m,weather_code,precipitation' +
+            '&hourly=pressure_msl,wind_speed_10m&forecast_hours=12&timezone=GMT';
+          return fetchJsonWithRetry(url, 15000, 1);
+        }),
+      );
+      rows = batchResults.flatMap((raw) => (Array.isArray(raw) ? raw : [raw]));
+    } catch (error) {
+      if (synopticCache) {
+        return { ...synopticCache.data, cached: true };
+      }
+      throw error instanceof Error
+        ? new Error(`Unable to reach live global synoptic weather grid: ${error.message}`)
+        : new Error('Unable to reach live global synoptic weather grid.');
+    }
 
-  if (!res.ok) {
-    if (synopticCache) return { ...synopticCache.data, cached: true };
-    throw new Error('Unable to reach live global synoptic weather grid.');
-  }
-
-  const raw = (await res.json()) as unknown;
-  const rows = Array.isArray(raw) ? raw : [raw];
-  const nRows = SYNOPTIC_LATS.length;
-  const nCols = SYNOPTIC_LONS.length;
+    const nRows = SYNOPTIC_LATS.length;
+    const nCols = SYNOPTIC_LONS.length;
 
   const points: SynopticGridPoint[] = [];
   const futurePressure12h: number[] = [];
@@ -964,8 +1015,17 @@ export async function fetchGlobalSynopticData(
     cached: false,
   };
 
-  synopticCache = { data, expiresAt: now + SYNOPTIC_CACHE_TTL_MS };
-  return data;
+    synopticCache = { data, expiresAt: Date.now() + SYNOPTIC_CACHE_TTL_MS };
+    return data;
+  };
+
+  const promise = run().finally(() => {
+    if (synopticInFlight === promise) {
+      synopticInFlight = null;
+    }
+  });
+  synopticInFlight = promise;
+  return promise;
 }
 
 const AEROSOL_LATS = [-35, -10, 15, 30, 45, 58];
@@ -978,32 +1038,35 @@ export async function fetchGlobalAerosolData(
   if (!forceRefresh && aerosolCache && aerosolCache.expiresAt > now) {
     return { ...aerosolCache.data, cached: true };
   }
+  if (!forceRefresh && aerosolInFlight) {
+    return aerosolInFlight;
+  }
 
-  const pLats: string[] = [];
-  const pLons: string[] = [];
-  for (const la of AEROSOL_LATS) {
-    for (const lo of AEROSOL_LONS) {
-      pLats.push(String(la));
-      pLons.push(String(lo));
+  const run = async (): Promise<GlobalAerosolResponse> => {
+    const pLats: string[] = [];
+    const pLons: string[] = [];
+    for (const la of AEROSOL_LATS) {
+      for (const lo of AEROSOL_LONS) {
+        pLats.push(String(la));
+        pLons.push(String(lo));
+      }
     }
-  }
 
-  const url =
-    `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${pLats.join(',')}&longitude=${pLons.join(',')}` +
-    '&current=aerosol_optical_depth,pm2_5,pm10,dust,us_aqi,carbon_monoxide';
+    const url =
+      `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${pLats.join(',')}&longitude=${pLons.join(',')}` +
+      '&current=aerosol_optical_depth,pm2_5,pm10,dust,us_aqi,carbon_monoxide';
 
-  const res = await fetch(url, {
-    signal: AbortSignal.timeout(7500),
-    headers: { Accept: 'application/json' },
-  });
+    let raw: unknown;
+    try {
+      raw = await fetchJsonWithRetry(url, 12000, 1);
+    } catch (error) {
+      if (aerosolCache) return { ...aerosolCache.data, cached: true };
+      throw error instanceof Error
+        ? new Error(`Unable to reach live global aerosol optical depth service: ${error.message}`)
+        : new Error('Unable to reach live global aerosol optical depth service.');
+    }
 
-  if (!res.ok) {
-    if (aerosolCache) return { ...aerosolCache.data, cached: true };
-    throw new Error('Unable to reach live global aerosol optical depth service.');
-  }
-
-  const raw = (await res.json()) as unknown;
-  const rows = Array.isArray(raw) ? raw : [raw];
+    const rows = Array.isArray(raw) ? raw : [raw];
   const points: AerosolGridPoint[] = [];
 
   let idx = 0;
@@ -1066,6 +1129,15 @@ export async function fetchGlobalAerosolData(
     cached: false,
   };
 
-  aerosolCache = { data, expiresAt: now + AEROSOL_CACHE_TTL_MS };
-  return data;
+    aerosolCache = { data, expiresAt: Date.now() + AEROSOL_CACHE_TTL_MS };
+    return data;
+  };
+
+  const promise = run().finally(() => {
+    if (aerosolInFlight === promise) {
+      aerosolInFlight = null;
+    }
+  });
+  aerosolInFlight = promise;
+  return promise;
 }

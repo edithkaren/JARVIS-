@@ -13,6 +13,10 @@
         "voicePitch": { "type": "number", "minimum": -6, "maximum": 6 },
         "voiceSpeed": { "type": "number", "minimum": 0.75, "maximum": 1.5 },
         "wakePhrases": { "type": "array", "description": "Up to 8 personalized wake-up activation phrases" },
+        "savedWatchlist": { "type": "array", "description": "Up to 20 saved favorite cities/locations synced across devices" },
+        "radarRules": { "type": "array", "description": "Up to 25 synced radar alert threshold rules" },
+        "agentPromptPresets": { "type": "array", "description": "Up to 25 saved custom agent prompt presets" },
+        "cryptoPortfolio": { "type": "array", "description": "Up to 30 tracked cryptocurrency and digital asset holdings (id, symbol, name, quantity, avgBuyPriceUsd, optional assetId and note, updatedAt)" },
         "emergencyStop": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -59,6 +63,7 @@
         "sourceType": { "type": "string", "enum": ["verified", "retrieved", "inferred"] },
         "tags": { "type": "array", "description": "Up to 10 tags" },
         "embedding": { "type": "array", "description": "Semantic vector array" },
+        "pinned": { "type": "boolean", "description": "Optional pin flag to keep priority memories at the top" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

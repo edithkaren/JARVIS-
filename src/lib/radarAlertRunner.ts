@@ -70,7 +70,7 @@ export async function executeRadarAlertTrigger(
         rule.actionPrompt,
       ].join('\n');
 
-      const res = await authedFetch<{ output?: string }>('/api/agents/execute', {
+      const res = await authedFetch<{ reply?: string; output?: string }>('/api/agents/execute', {
         method: 'POST',
         body: JSON.stringify({
           agentId: rule.targetAgent,
@@ -78,7 +78,9 @@ export async function executeRadarAlertTrigger(
         }),
       });
 
-      const output = (res.output || '').trim() || 'Agent completed alert analysis with no text output.';
+      const output =
+        (res.reply || res.output || '').trim() ||
+        'Agent completed alert analysis with no text output.';
       store.updateRadarAlertHistory(historyItem.id, {
         agentStatus: 'succeeded',
         agentOutput: output,

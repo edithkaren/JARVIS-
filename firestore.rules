@@ -31,10 +31,67 @@ service cloud.firestore {
       return isVerified() && request.auth.uid == uid;
     }
 
+    function isValidWatchlistItem(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'label', 'lat', 'lon', 'addedAt'])
+        && item.keys().hasOnly(['id', 'label', 'lat', 'lon', 'addedAt'])
+        && isValidId(item.id)
+        && item.label is string && item.label.size() >= 1 && item.label.size() <= 100
+        && item.lat is number && item.lat >= -90 && item.lat <= 90
+        && item.lon is number && item.lon >= -180 && item.lon <= 180
+        && item.addedAt is number && item.addedAt >= 0;
+    }
+
+    function isValidRadarRuleItem(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'name', 'region', 'metric', 'operator', 'threshold', 'severity', 'enabled', 'autoRunAgent', 'targetAgent', 'actionPrompt', 'cooldownMinutes', 'triggerCount', 'createdAt'])
+        && item.keys().hasOnly(['id', 'name', 'region', 'metric', 'operator', 'threshold', 'severity', 'enabled', 'autoRunAgent', 'targetAgent', 'actionPrompt', 'cooldownMinutes', 'lastTriggeredAt', 'triggerCount', 'createdAt'])
+        && isValidId(item.id)
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 120
+        && item.region is string && item.region.size() >= 1 && item.region.size() <= 100
+        && item.metric in ['aqi', 'wind_kmh', 'gust_kmh', 'precip_mm', 'pressure_low_hpa', 'storm_count', 'lightning_rate']
+        && item.operator in ['gte', 'lte']
+        && item.threshold is number
+        && item.severity in ['advisory', 'watch', 'warning', 'critical']
+        && item.enabled is bool
+        && item.autoRunAgent is bool
+        && item.targetAgent is string && item.targetAgent.size() >= 1 && item.targetAgent.size() <= 64
+        && item.actionPrompt is string && item.actionPrompt.size() >= 1 && item.actionPrompt.size() <= 2000
+        && item.cooldownMinutes is number && item.cooldownMinutes >= 1 && item.cooldownMinutes <= 1440
+        && (!('lastTriggeredAt' in item) || (item.lastTriggeredAt is number && item.lastTriggeredAt >= 0))
+        && item.triggerCount is number && item.triggerCount >= 0
+        && item.createdAt is number && item.createdAt >= 0;
+    }
+
+    function isValidAgentPromptPreset(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'name', 'agentId', 'prompt', 'createdAt'])
+        && item.keys().hasOnly(['id', 'name', 'agentId', 'prompt', 'createdAt'])
+        && isValidId(item.id)
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 100
+        && item.agentId is string && item.agentId.size() >= 1 && item.agentId.size() <= 64
+        && item.prompt is string && item.prompt.size() >= 1 && item.prompt.size() <= 4000
+        && item.createdAt is number && item.createdAt >= 0;
+    }
+
+    function isValidCryptoHolding(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'symbol', 'name', 'quantity', 'avgBuyPriceUsd', 'updatedAt'])
+        && item.keys().hasOnly(['id', 'symbol', 'name', 'quantity', 'avgBuyPriceUsd', 'assetId', 'note', 'updatedAt'])
+        && isValidId(item.id)
+        && item.symbol is string && item.symbol.size() >= 1 && item.symbol.size() <= 16
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 80
+        && item.quantity is number && item.quantity >= 0 && item.quantity <= 1000000000000
+        && item.avgBuyPriceUsd is number && item.avgBuyPriceUsd >= 0 && item.avgBuyPriceUsd <= 1000000000
+        && (!('assetId' in item) || (item.assetId is string && item.assetId.size() <= 64))
+        && (!('note' in item) || (item.note is string && item.note.size() <= 160))
+        && item.updatedAt is number && item.updatedAt >= 0;
+    }
+
     // Validation Blueprints
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'voiceEnabled', 'preferredVoice', 'emergencyStop', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'voiceEnabled', 'preferredVoice', 'voicePitch', 'voiceSpeed', 'wakePhrases', 'emergencyStop', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'voiceEnabled', 'preferredVoice', 'voicePitch', 'voiceSpeed', 'wakePhrases', 'savedWatchlist', 'radarRules', 'agentPromptPresets', 'cryptoPortfolio', 'emergencyStop', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.uid == request.auth.uid
         && data.email is string && data.email.size() <= 254
@@ -44,6 +101,10 @@ service cloud.firestore {
         && (!('voicePitch' in data) || (data.voicePitch is number && data.voicePitch >= -6 && data.voicePitch <= 6))
         && (!('voiceSpeed' in data) || (data.voiceSpeed is number && data.voiceSpeed >= 0.75 && data.voiceSpeed <= 1.5))
         && (!('wakePhrases' in data) || (data.wakePhrases is list && data.wakePhrases.size() <= 8 && (data.wakePhrases.size() == 0 || (data.wakePhrases[0] is string && data.wakePhrases[0].size() >= 2 && data.wakePhrases[0].size() <= 64))))
+        && (!('savedWatchlist' in data) || (data.savedWatchlist is list && data.savedWatchlist.size() <= 20 && (data.savedWatchlist.size() == 0 || isValidWatchlistItem(data.savedWatchlist[0]))))
+        && (!('radarRules' in data) || (data.radarRules is list && data.radarRules.size() <= 25 && (data.radarRules.size() == 0 || isValidRadarRuleItem(data.radarRules[0]))))
+        && (!('agentPromptPresets' in data) || (data.agentPromptPresets is list && data.agentPromptPresets.size() <= 25 && (data.agentPromptPresets.size() == 0 || isValidAgentPromptPreset(data.agentPromptPresets[0]))))
+        && (!('cryptoPortfolio' in data) || (data.cryptoPortfolio is list && data.cryptoPortfolio.size() <= 30 && (data.cryptoPortfolio.size() == 0 || isValidCryptoHolding(data.cryptoPortfolio[0]))))
         && data.emergencyStop is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -75,7 +136,7 @@ service cloud.firestore {
 
     function isValidMemoryItem(data) {
       return data.keys().hasAll(['ownerId', 'layer', 'title', 'content', 'sourceType', 'tags', 'embedding', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'layer', 'title', 'content', 'sourceType', 'tags', 'embedding', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'layer', 'title', 'content', 'sourceType', 'tags', 'embedding', 'pinned', 'createdAt', 'updatedAt'])
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
         && data.layer in ['short_term', 'long_term', 'knowledge']
@@ -84,6 +145,7 @@ service cloud.firestore {
         && data.sourceType in ['verified', 'retrieved', 'inferred']
         && data.tags is list && data.tags.size() <= 10 && (data.tags.size() == 0 || data.tags[0] is string)
         && data.embedding is list && data.embedding.size() <= 3072 && (data.embedding.size() == 0 || data.embedding[0] is number)
+        && (!('pinned' in data) || data.pinned is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -214,7 +276,7 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'voiceEnabled', 'preferredVoice', 'voicePitch', 'voiceSpeed', 'wakePhrases', 'emergencyStop', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'voiceEnabled', 'preferredVoice', 'voicePitch', 'voiceSpeed', 'wakePhrases', 'savedWatchlist', 'radarRules', 'agentPromptPresets', 'cryptoPortfolio', 'emergencyStop', 'updatedAt']);
       allow delete: if false;
     }
 
@@ -262,7 +324,7 @@ service cloud.firestore {
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['layer', 'title', 'content', 'sourceType', 'tags', 'embedding', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['layer', 'title', 'content', 'sourceType', 'tags', 'embedding', 'pinned', 'updatedAt']);
       allow delete: if isValidId(memoryId) && isVerified() && existing().ownerId == request.auth.uid;
     }
 

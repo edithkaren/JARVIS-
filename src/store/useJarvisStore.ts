@@ -1,11 +1,14 @@
 import { create } from 'zustand';
 import type {
   AgentId,
+  AgentPromptPreset,
   CoreVisualState,
+  CryptoPortfolioHolding,
   HudAudioProfile,
   HudViewMode,
   NavScreen,
   PendingConfirmationAction,
+  SavedWatchlistCity,
   StarkAudioPreset,
   SystemNotification,
   WakeStage,
@@ -25,7 +28,32 @@ const HUD_NEON_STORAGE_KEY = 'jarvis_hud_neon_pulse';
 const HUD_AUDIO_ENABLED_KEY = 'jarvis_hud_audio_enabled';
 const HUD_AUDIO_PROFILE_KEY = 'jarvis_hud_audio_profile';
 const WAKE_CALIBRATION_STORAGE_KEY = 'jarvis_wake_calibration';
+const WATCHLIST_STORAGE_KEY = 'jarvis_saved_watchlist_v1';
+const AGENT_PRESETS_STORAGE_KEY = 'jarvis_agent_prompt_presets_v1';
+const CRYPTO_PORTFOLIO_STORAGE_KEY = 'jarvis_crypto_portfolio_v1';
 const ZERO_AUDIO_BANDS = Array.from({ length: 16 }, () => 0);
+
+function readStoredJsonArray<T>(key: string): T[] {
+  try {
+    if (typeof window === 'undefined') return [];
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredJsonArray<T>(key: string, items: T[]): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(key, JSON.stringify(items));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export const DEFAULT_WAKE_SENSITIVITY = 0.65;
 export const DEFAULT_WAKE_NOISE_THRESHOLD = 0.35;
@@ -195,7 +223,6 @@ interface JarvisState {
   hudNeonPulse: boolean;
   wakeEnabled: boolean;
   wakeStage: WakeStage;
-  wakeClapCount: number;
   wakeTranscript: string;
   wakeStatusText: string;
   customWakePhrases: string[];
@@ -227,6 +254,10 @@ interface JarvisState {
   radarRules: RadarAlertRule[];
   radarAlertHistory: RadarAlertHistoryItem[];
   latestRadarSnapshot: RadarTelemetrySnapshot | null;
+  savedWatchlist: SavedWatchlistCity[];
+  agentPromptPresets: AgentPromptPreset[];
+  cryptoPortfolio: CryptoPortfolioHolding[];
+  radarRulesSyncVersion: number;
 
   setActiveScreen: (screen: NavScreen) => void;
   setCoreState: (state: CoreVisualState) => void;
@@ -248,7 +279,6 @@ interface JarvisState {
   setWakeEnabled: (enabled: boolean) => void;
   setWakeState: (patch: {
     wakeStage?: WakeStage;
-    wakeClapCount?: number;
     wakeTranscript?: string;
     wakeStatusText?: string;
   }) => void;
@@ -283,6 +313,7 @@ interface JarvisState {
   setAudioTelemetry: (bands: number[], level: number, peakHz: number | null) => void;
   resetAudioTelemetry: () => void;
   setLatestRadarSnapshot: (snapshot: RadarTelemetrySnapshot | null) => void;
+  setRadarRulesHydrated: (rules: RadarAlertRule[]) => void;
   addRadarRule: (
     rule: Omit<RadarAlertRule, 'id' | 'triggerCount' | 'createdAt' | 'lastTriggeredAt'>,
   ) => RadarAlertRule;
@@ -293,6 +324,17 @@ interface JarvisState {
   updateRadarAlertHistory: (id: string, patch: Partial<RadarAlertHistoryItem>) => void;
   ackAllRadarAlerts: () => void;
   clearRadarHistory: () => void;
+  setSavedWatchlistHydrated: (cities: SavedWatchlistCity[]) => void;
+  toggleWatchlistCity: (city: { label: string; lat: number; lon: number }) => boolean;
+  removeWatchlistCity: (id: string) => void;
+  setAgentPromptPresetsHydrated: (presets: AgentPromptPreset[]) => void;
+  addAgentPromptPreset: (preset: Omit<AgentPromptPreset, 'id' | 'createdAt'>) => AgentPromptPreset;
+  deleteAgentPromptPreset: (id: string) => void;
+  setCryptoPortfolioHydrated: (holdings: CryptoPortfolioHolding[]) => void;
+  upsertCryptoHolding: (
+    holding: Omit<CryptoPortfolioHolding, 'id' | 'updatedAt'> & { id?: string },
+  ) => CryptoPortfolioHolding[];
+  removeCryptoHolding: (id: string) => CryptoPortfolioHolding[];
 }
 
 export const useJarvisStore = create<JarvisState>((set) => ({
@@ -311,7 +353,6 @@ export const useJarvisStore = create<JarvisState>((set) => ({
   hudNeonPulse: readInitialHudNeonPulse(),
   wakeEnabled: false,
   wakeStage: 'off',
-  wakeClapCount: 0,
   wakeTranscript: '',
   wakeStatusText: 'Wake listener idle',
   customWakePhrases: ['Wake up JARVIS'],
@@ -336,6 +377,10 @@ export const useJarvisStore = create<JarvisState>((set) => ({
   radarRules: loadStoredRadarRules(),
   radarAlertHistory: loadStoredRadarHistory(),
   latestRadarSnapshot: null,
+  savedWatchlist: readStoredJsonArray<SavedWatchlistCity>(WATCHLIST_STORAGE_KEY),
+  agentPromptPresets: readStoredJsonArray<AgentPromptPreset>(AGENT_PRESETS_STORAGE_KEY),
+  cryptoPortfolio: readStoredJsonArray<CryptoPortfolioHolding>(CRYPTO_PORTFOLIO_STORAGE_KEY),
+  radarRulesSyncVersion: 0,
 
   setActiveScreen: (activeScreen) => set({ activeScreen }),
   setCoreState: (coreState) => set({ coreState }),
@@ -445,7 +490,6 @@ export const useJarvisStore = create<JarvisState>((set) => ({
         : {
             wakeEnabled: false,
             wakeStage: 'off',
-            wakeClapCount: 0,
             wakeTranscript: '',
             wakeStatusText: 'Wake listener idle',
           },
@@ -515,6 +559,11 @@ export const useJarvisStore = create<JarvisState>((set) => ({
   resetAudioTelemetry: () =>
     set({ audioBands: ZERO_AUDIO_BANDS, audioLevel: 0, audioPeakHz: null }),
   setLatestRadarSnapshot: (latestRadarSnapshot) => set({ latestRadarSnapshot }),
+  setRadarRulesHydrated: (rules) => {
+    const clean = rules.slice(0, 25);
+    saveStoredRadarRules(clean);
+    set({ radarRules: clean });
+  },
   addRadarRule: (input) => {
     const created: RadarAlertRule = {
       ...input,
@@ -523,9 +572,9 @@ export const useJarvisStore = create<JarvisState>((set) => ({
       createdAt: Date.now(),
     };
     set((state) => {
-      const next = [created, ...state.radarRules].slice(0, 40);
+      const next = [created, ...state.radarRules].slice(0, 25);
       saveStoredRadarRules(next);
-      return { radarRules: next };
+      return { radarRules: next, radarRulesSyncVersion: state.radarRulesSyncVersion + 1 };
     });
     return created;
   },
@@ -533,13 +582,13 @@ export const useJarvisStore = create<JarvisState>((set) => ({
     set((state) => {
       const next = state.radarRules.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r));
       saveStoredRadarRules(next);
-      return { radarRules: next };
+      return { radarRules: next, radarRulesSyncVersion: state.radarRulesSyncVersion + 1 };
     }),
   deleteRadarRule: (id) =>
     set((state) => {
       const next = state.radarRules.filter((r) => r.id !== id);
       saveStoredRadarRules(next);
-      return { radarRules: next };
+      return { radarRules: next, radarRulesSyncVersion: state.radarRulesSyncVersion + 1 };
     }),
   markRadarRuleTriggered: (id, atMs) =>
     set((state) => {
@@ -572,5 +621,117 @@ export const useJarvisStore = create<JarvisState>((set) => ({
   clearRadarHistory: () => {
     saveStoredRadarHistory([]);
     set({ radarAlertHistory: [] });
+  },
+  setSavedWatchlistHydrated: (cities) => {
+    const clean = cities.slice(0, 20);
+    saveStoredJsonArray(WATCHLIST_STORAGE_KEY, clean);
+    set({ savedWatchlist: clean });
+  },
+  toggleWatchlistCity: (city) => {
+    const normalizedLabel = city.label.trim().toLowerCase();
+    let added = false;
+    set((state) => {
+      const existingIdx = state.savedWatchlist.findIndex(
+        (c) =>
+          c.label.trim().toLowerCase() === normalizedLabel ||
+          (Math.abs(c.lat - city.lat) < 0.08 && Math.abs(c.lon - city.lon) < 0.08),
+      );
+      let next: SavedWatchlistCity[];
+      if (existingIdx >= 0) {
+        next = state.savedWatchlist.filter((_, idx) => idx !== existingIdx);
+        added = false;
+      } else {
+        const entry: SavedWatchlistCity = {
+          id: `city_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          label: city.label.trim().slice(0, 100) || 'Sector',
+          lat: Number(city.lat.toFixed(3)),
+          lon: Number(city.lon.toFixed(3)),
+          addedAt: Date.now(),
+        };
+        next = [entry, ...state.savedWatchlist].slice(0, 20);
+        added = true;
+      }
+      saveStoredJsonArray(WATCHLIST_STORAGE_KEY, next);
+      return { savedWatchlist: next };
+    });
+    return added;
+  },
+  removeWatchlistCity: (id) =>
+    set((state) => {
+      const next = state.savedWatchlist.filter((c) => c.id !== id);
+      saveStoredJsonArray(WATCHLIST_STORAGE_KEY, next);
+      return { savedWatchlist: next };
+    }),
+  setAgentPromptPresetsHydrated: (presets) => {
+    const clean = presets.slice(0, 25);
+    saveStoredJsonArray(AGENT_PRESETS_STORAGE_KEY, clean);
+    set({ agentPromptPresets: clean });
+  },
+  addAgentPromptPreset: (input) => {
+    const created: AgentPromptPreset = {
+      id: `ap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: input.name.trim().slice(0, 100) || 'Custom Preset',
+      agentId: input.agentId,
+      prompt: input.prompt.trim().slice(0, 4000),
+      createdAt: Date.now(),
+    };
+    set((state) => {
+      const next = [created, ...state.agentPromptPresets].slice(0, 25);
+      saveStoredJsonArray(AGENT_PRESETS_STORAGE_KEY, next);
+      return { agentPromptPresets: next };
+    });
+    return created;
+  },
+  deleteAgentPromptPreset: (id) =>
+    set((state) => {
+      const next = state.agentPromptPresets.filter((p) => p.id !== id);
+      saveStoredJsonArray(AGENT_PRESETS_STORAGE_KEY, next);
+      return { agentPromptPresets: next };
+    }),
+  setCryptoPortfolioHydrated: (holdings) => {
+    const clean = holdings.slice(0, 30);
+    saveStoredJsonArray(CRYPTO_PORTFOLIO_STORAGE_KEY, clean);
+    set({ cryptoPortfolio: clean });
+  },
+  upsertCryptoHolding: (input) => {
+    const now = Date.now();
+    let nextResult: CryptoPortfolioHolding[] = [];
+    set((state) => {
+      const cleanSymbol = input.symbol.trim().toUpperCase().slice(0, 16) || 'ASSET';
+      const cleanName = input.name.trim().slice(0, 80) || cleanSymbol;
+      const cleanQty = Math.max(0, Math.min(1_000_000_000_000, Number(input.quantity) || 0));
+      const cleanAvg = Math.max(0, Math.min(1_000_000_000, Number(input.avgBuyPriceUsd) || 0));
+      const entry: CryptoPortfolioHolding = {
+        id: input.id && input.id.trim().length > 0
+          ? input.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64)
+          : `cp_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        symbol: cleanSymbol,
+        name: cleanName,
+        quantity: cleanQty,
+        avgBuyPriceUsd: cleanAvg,
+        ...(input.assetId?.trim() ? { assetId: input.assetId.trim().slice(0, 64) } : {}),
+        ...(input.note?.trim() ? { note: input.note.trim().slice(0, 160) } : {}),
+        updatedAt: now,
+      };
+      const existingIdx = state.cryptoPortfolio.findIndex((h) => h.id === entry.id);
+      const next =
+        existingIdx >= 0
+          ? state.cryptoPortfolio.map((h, idx) => (idx === existingIdx ? entry : h))
+          : [entry, ...state.cryptoPortfolio].slice(0, 30);
+      nextResult = next;
+      saveStoredJsonArray(CRYPTO_PORTFOLIO_STORAGE_KEY, next);
+      return { cryptoPortfolio: next };
+    });
+    return nextResult;
+  },
+  removeCryptoHolding: (id) => {
+    let nextResult: CryptoPortfolioHolding[] = [];
+    set((state) => {
+      const next = state.cryptoPortfolio.filter((h) => h.id !== id);
+      nextResult = next;
+      saveStoredJsonArray(CRYPTO_PORTFOLIO_STORAGE_KEY, next);
+      return { cryptoPortfolio: next };
+    });
+    return nextResult;
   },
 }));

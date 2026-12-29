@@ -14,6 +14,8 @@ import {
   Radio,
   ScanLine,
   Settings,
+  Shield,
+  TrendingUp,
   Volume2,
   VolumeX,
   Workflow,
@@ -41,6 +43,8 @@ interface DockItem {
 const CORE_WINDOWS: DockItem[] = [
   { id: 'dashboard', label: 'Center Core', icon: LayoutDashboard },
   { id: 'world_monitor', label: 'World Radar', icon: Globe2 },
+  { id: 'markets', label: 'Markets', icon: TrendingUp },
+  { id: 'suit_lab', label: 'Suit Lab', icon: Shield },
   { id: 'live_feed', label: 'Live Feed', icon: Radio },
 ];
 

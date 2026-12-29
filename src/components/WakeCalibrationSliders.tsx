@@ -66,9 +66,8 @@ export function WakeCalibrationSliders({
 
   const peakPct = toMeterPct(wakeMicTelemetry.peak);
   const floorPct = toMeterPct(thresholds.effectiveFloor);
-  const clapThresholdPct = toMeterPct(thresholds.clapThreshold);
   const speechGatePct = toMeterPct(thresholds.speechGate);
-  const peakTriggered = wakeEnabled && wakeMicTelemetry.peak >= thresholds.clapThreshold;
+  const voiceTriggered = wakeEnabled && wakeMicTelemetry.rms >= thresholds.speechGate;
 
   return (
     <div
@@ -82,7 +81,7 @@ export function WakeCalibrationSliders({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-200">
           <Sliders className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-          <span>{compact ? 'Trigger Sensitivity' : 'Clap & Voice Trigger Sensitivity'}</span>
+          <span>{compact ? 'Voice Wake Sensitivity' : 'Voice Wake Sensitivity & Noise Gate'}</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -153,22 +152,22 @@ export function WakeCalibrationSliders({
         </div>
       </div>
 
-      {/* Live Signal vs Trigger Threshold Bar */}
+      {/* Live Signal vs Voice Gate Bar */}
       <div className="rounded-lg border border-cyan-500/15 bg-[#02060D] px-3 py-2 space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono tabular-nums">
-          <span className={peakTriggered ? 'text-emerald-300' : 'text-slate-400'}>
+          <span className={voiceTriggered ? 'text-emerald-300' : 'text-slate-400'}>
             {wakeEnabled
               ? `Live Peak ${(wakeMicTelemetry.peak * 100).toFixed(0)}% · RMS ${(wakeMicTelemetry.rms * 100).toFixed(0)}%`
               : 'Mic idle — arm listener to watch live signal'}
           </span>
-          <span className="text-amber-300/90">
-            Clap Trigger ≥ {thresholds.clapThreshold.toFixed(2)} · Voice Gate ≥ {thresholds.speechGate.toFixed(3)}
+          <span className="text-cyan-300/90">
+            Voice Gate ≥ {thresholds.speechGate.toFixed(3)} · HPF {thresholds.highPassCutoffHz} Hz
           </span>
         </div>
 
         <div
           className="relative h-2 w-full rounded-full bg-slate-900 overflow-hidden"
-          aria-label="Live microphone amplitude versus clap and voice trigger thresholds"
+          aria-label="Live microphone amplitude versus voice trigger threshold"
         >
           {/* Ambient noise floor */}
           <div
@@ -178,7 +177,7 @@ export function WakeCalibrationSliders({
           {/* Live peak level */}
           <div
             className={`absolute inset-y-0 left-0 transition-[width] duration-75 ${
-              peakTriggered
+              voiceTriggered
                 ? 'bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.9)]'
                 : 'bg-cyan-400/85'
             }`}
@@ -188,22 +187,15 @@ export function WakeCalibrationSliders({
           <span
             aria-hidden="true"
             title={`Voice gate threshold: ${thresholds.speechGate.toFixed(3)}`}
-            className="absolute inset-y-0 w-[1.5px] bg-cyan-200/80 transition-[left] duration-100"
+            className="absolute inset-y-0 w-[2px] bg-cyan-200 shadow-[0_0_6px_rgba(165,243,252,0.85)] transition-[left] duration-100"
             style={{ left: `${speechGatePct.toFixed(1)}%` }}
-          />
-          {/* Clap trigger marker */}
-          <span
-            aria-hidden="true"
-            title={`Clap trigger threshold: ${thresholds.clapThreshold.toFixed(2)}`}
-            className="absolute inset-y-0 w-[2px] bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.9)] transition-[left] duration-100"
-            style={{ left: `${clapThresholdPct.toFixed(1)}%` }}
           />
         </div>
       </div>
 
       {/* Dual Adjustment Sliders */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        {/* Clap Sensitivity Slider */}
+        {/* Voice Sensitivity Slider */}
         <div
           className={`rounded-lg border border-cyan-500/20 bg-[#02060D] space-y-1.5 ${
             compact ? 'p-2.5' : 'p-3'
@@ -211,7 +203,7 @@ export function WakeCalibrationSliders({
         >
           <div className="flex items-center justify-between gap-2 text-xs">
             <label htmlFor={sensitivityId} className="text-slate-300 font-medium whitespace-nowrap">
-              Clap Sensitivity
+              Voice Wake Sensitivity
             </label>
             <span className="font-mono tabular-nums text-cyan-300 text-[11px] whitespace-nowrap">
               {getSensitivityLabel(wakeSensitivity)}
@@ -228,13 +220,13 @@ export function WakeCalibrationSliders({
             className="w-full accent-cyan-400 cursor-pointer"
           />
           <div className="flex items-center justify-between text-[10px] font-mono text-slate-500">
-            <span>Loud Only</span>
-            <span>Peak ≥ {thresholds.clapThreshold.toFixed(2)}</span>
-            <span>Soft Claps</span>
+            <span>Close Mic</span>
+            <span>Gate ≥ {thresholds.speechGate.toFixed(3)}</span>
+            <span>Far Field</span>
           </div>
         </div>
 
-        {/* Voice & Noise-Suppression Gate Slider */}
+        {/* Noise-Suppression Gate Slider */}
         <div
           className={`rounded-lg border border-cyan-500/20 bg-[#02060D] space-y-1.5 ${
             compact ? 'p-2.5' : 'p-3'
@@ -242,7 +234,7 @@ export function WakeCalibrationSliders({
         >
           <div className="flex items-center justify-between gap-2 text-xs">
             <label htmlFor={noiseId} className="text-slate-300 font-medium whitespace-nowrap">
-              Voice & Noise Gate
+              Background Noise Gate
             </label>
             <span className="font-mono tabular-nums text-cyan-300 text-[11px] whitespace-nowrap">
               {getNoiseGateLabel(wakeNoiseThreshold, thresholds.highPassCutoffHz)}
@@ -260,7 +252,7 @@ export function WakeCalibrationSliders({
           />
           <div className="flex items-center justify-between text-[10px] font-mono text-slate-500">
             <span>Open Mic</span>
-            <span>Gate ≥ {thresholds.speechGate.toFixed(3)}</span>
+            <span>{thresholds.highPassCutoffHz} Hz HPF</span>
             <span>Strict Filter</span>
           </div>
         </div>

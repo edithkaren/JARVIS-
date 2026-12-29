@@ -8,18 +8,22 @@ import {
   ChevronRight,
   Circle,
   Code2,
+  Columns3,
   Cpu,
   Database,
   Globe,
   Globe2,
+  LayoutGrid,
   Mail,
   Mic,
+  PanelTop,
   Play,
   Plus,
   Search,
   Send,
   ShieldCheck,
   Sparkles,
+  TrendingUp,
   Workflow,
 } from 'lucide-react';
 import { authedFetch } from '../../lib/apiClient';
@@ -38,6 +42,7 @@ import type {
 import { AgentExecutionMetricsChart } from '../AgentExecutionMetricsChart';
 import { AgentPerformanceChartWidget } from '../AgentPerformanceChartWidget';
 import { AgentSequenceQuickLaunch } from '../AgentSequenceQuickLaunch';
+import { DualSpectrumTelemetry } from '../DualSpectrumTelemetry';
 import { JarvisCore3D } from '../JarvisCore3D';
 import { LiveFeedWindow } from '../LiveFeedWindow';
 import { MiniRadarPreview } from '../MiniRadarPreview';
@@ -159,18 +164,28 @@ export function DashboardView({
   const setActiveScreen = useJarvisStore((s) => s.setActiveScreen);
   const setSelectedAgentId = useJarvisStore((s) => s.setSelectedAgentId);
   const wakeEnabled = useJarvisStore((s) => s.wakeEnabled);
-  const wakeClapCount = useJarvisStore((s) => s.wakeClapCount);
   const wakeStatusText = useJarvisStore((s) => s.wakeStatusText);
   const setWakeEnabled = useJarvisStore((s) => s.setWakeEnabled);
   const audioLevel = useJarvisStore((s) => s.audioLevel);
 
 type DashboardTab = 'telemetry' | 'analytics' | 'feed';
+type DashboardLayout = 'console' | 'bento' | 'classic';
 const DASHBOARD_TAB_KEY = 'jarvis_dashboard_workspace_tab';
+const DASHBOARD_LAYOUT_KEY = 'jarvis_dashboard_layout_v1';
 
   const [commandInput, setCommandInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [timelineFilter, setTimelineFilter] = useState<'open' | 'all'>('open');
   const [telemetry, setTelemetry] = useState<TelemetrySample | null>(null);
+  const [layoutMode, setLayoutMode] = useState<DashboardLayout>(() => {
+    try {
+      const saved = localStorage.getItem(DASHBOARD_LAYOUT_KEY);
+      if (saved === 'console' || saved === 'bento' || saved === 'classic') return saved;
+    } catch {
+      // ignore
+    }
+    return 'console';
+  });
   const [activeTab, setActiveTab] = useState<DashboardTab>(() => {
     try {
       const saved = localStorage.getItem(DASHBOARD_TAB_KEY);
@@ -189,6 +204,14 @@ const DASHBOARD_TAB_KEY = 'jarvis_dashboard_workspace_tab';
       // ignore
     }
   }, [activeTab]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DASHBOARD_LAYOUT_KEY, layoutMode);
+    } catch {
+      // ignore
+    }
+  }, [layoutMode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -303,9 +326,596 @@ const DASHBOARD_TAB_KEY = 'jarvis_dashboard_workspace_tab';
     });
   }
 
+  const commandForm = (compact = false) => (
+    <form
+      onSubmit={handleSubmit}
+      className={compact ? 'space-y-2' : 'hud-panel rounded-xl p-3 space-y-2'}
+    >
+      <div className="flex flex-col sm:flex-row gap-2">
+        <input
+          type="text"
+          value={commandInput}
+          onChange={(e) => setCommandInput(e.target.value)}
+          disabled={emergencyStop || submitting}
+          placeholder="Ask or command J.A.R.V.I.S..."
+          className="flex-1 bg-[#02060D] border border-cyan-500/25 rounded-lg px-3.5 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+        />
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="submit"
+            disabled={emergencyStop || submitting || !commandInput.trim()}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold bg-cyan-500 text-slate-950 rounded-lg hover:bg-cyan-400 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Send className="w-3.5 h-3.5" />
+            {submitting ? 'Routing...' : 'Run'}
+          </button>
+          <button
+            type="button"
+            disabled={emergencyStop}
+            onClick={() => {
+              playStarkCue(wakeEnabled ? 'nav' : 'activate');
+              setWakeEnabled(!wakeEnabled);
+            }}
+            className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              wakeEnabled
+                ? 'bg-cyan-500/20 border-cyan-400/55 text-cyan-200 hover:bg-cyan-500/30'
+                : 'border-cyan-500/25 bg-[#02060D] text-slate-300 hover:bg-cyan-500/10'
+            } disabled:opacity-45`}
+          >
+            {wakeEnabled ? 'Wake Armed' : 'Voice Wake'}
+          </button>
+        </div>
+      </div>
+      {wakeEnabled && (
+        <div className="text-[11px] font-mono text-cyan-300/90">
+          Voice Wake · {wakeStatusText}
+        </div>
+      )}
+    </form>
+  );
+
+  const missionTimelineCard = (
+    <section className="hud-panel rounded-xl p-4 space-y-3 flex-1 flex flex-col justify-between">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-xs font-display font-semibold tracking-wider uppercase text-cyan-200">
+          Mission Timeline
+        </h2>
+        <div className="flex items-center gap-1 p-0.5 rounded-md bg-[#02060D] border border-cyan-500/20">
+          <button
+            type="button"
+            onClick={() => {
+              playStarkCue('nav');
+              setTimelineFilter('open');
+            }}
+            className={`px-2 py-0.5 text-[11px] rounded transition-colors ${
+              timelineFilter === 'open'
+                ? 'bg-cyan-500/20 text-cyan-200'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Open
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              playStarkCue('nav');
+              setTimelineFilter('all');
+            }}
+            className={`px-2 py-0.5 text-[11px] rounded transition-colors ${
+              timelineFilter === 'all'
+                ? 'bg-cyan-500/20 text-cyan-200'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            All
+          </button>
+        </div>
+      </div>
+
+      {displayedTasks.length === 0 ? (
+        <div className="flex-1 flex flex-col items-center justify-center text-center py-4 space-y-1.5">
+          <CheckCircle2 className="w-5 h-5 text-emerald-400/75" />
+          <p className="text-xs text-slate-400">
+            No open tasks. Open Kanban Board to add missions.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-2.5 flex-1">
+          {displayedTasks.map((task) => {
+            const done = task.status === 'completed';
+            const subStats = getSubtaskStats(task.subtasks);
+            const barWidth = done
+              ? '100%'
+              : subStats.total > 0
+                ? `${Math.max(8, subStats.percent)}%`
+                : task.priority === 'high' || task.priority === 'critical'
+                  ? '78%'
+                  : '52%';
+            const barColor = done
+              ? 'bg-emerald-400'
+              : task.priority === 'high' || task.priority === 'critical'
+                ? 'bg-amber-400'
+                : 'bg-cyan-400';
+
+            return (
+              <div key={task.id} className="flex items-center gap-2.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => void onToggleTask(task)}
+                  aria-label={`Toggle ${task.title}`}
+                  className="text-slate-400 hover:text-cyan-300 shrink-0"
+                >
+                  {done ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <Circle className="w-4 h-4" />
+                  )}
+                </button>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`truncate font-medium ${
+                        done ? 'line-through text-slate-500' : 'text-slate-200'
+                      }`}
+                    >
+                      {task.title}
+                    </span>
+                    <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
+                      {done
+                        ? 'Done'
+                        : subStats.total > 0
+                          ? `${subStats.completed}/${subStats.total}`
+                          : task.priority}
+                    </span>
+                  </div>
+                  <div className="h-1 w-full rounded-full bg-slate-800/90 overflow-hidden">
+                    <div className={`h-full ${barColor}`} style={{ width: barWidth }} />
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="pt-1 border-t border-cyan-500/15 flex items-center justify-between">
+        <span className="text-[11px] font-mono tabular-nums text-slate-500">
+          {openTasks.length} open
+        </span>
+        <button
+          type="button"
+          onClick={() => {
+            playStarkCue('nav');
+            setActiveScreen('tasks');
+          }}
+          className="text-xs text-cyan-300 hover:text-cyan-200 inline-flex items-center gap-1 whitespace-nowrap"
+        >
+          Kanban &amp; Analytics <ChevronRight className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </section>
+  );
+
+  const agentsListCard = (variant: 'grid' | 'list' = 'grid') => (
+    <section className="hud-panel rounded-xl p-4 space-y-2.5 flex-1 flex flex-col justify-between">
+      <div className="flex items-center justify-between">
+        <h2 className="text-xs font-display font-semibold tracking-wider uppercase text-cyan-200 flex items-center gap-1.5">
+          <Bot className="w-3.5 h-3.5 text-cyan-400" />
+          Agents ({runningAgentCount > 0 ? `${runningAgentCount} active` : AGENT_CATALOG.length})
+        </h2>
+        <button
+          type="button"
+          onClick={() => {
+            playStarkCue('nav');
+            setActiveScreen('agents');
+          }}
+          className="text-xs text-cyan-300 hover:text-cyan-200 inline-flex items-center gap-0.5 whitespace-nowrap"
+        >
+          Directory <ChevronRight className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {variant === 'list' ? (
+        <div className="divide-y divide-cyan-500/15 flex-1">
+          {FEATURED_AGENTS.map((agent) => {
+            const Icon = agent.icon;
+            const latestRun = agentRuns.find((r) => r.agentId === agent.id);
+            const isRunning = latestRun?.status === 'running';
+            const isRecent =
+              Boolean(latestRun) &&
+              Date.now() - createdAtToMs(latestRun?.createdAt) < 15 * 60_000;
+            const statusLabel = isRunning ? 'Active' : isRecent ? 'Ready' : 'Standby';
+            const strokeColor = ACCENT_WAVE_COLORS[agent.accent];
+
+            return (
+              <button
+                key={agent.id}
+                type="button"
+                onClick={() => {
+                  playStarkCue('nav');
+                  setSelectedAgentId(agent.id);
+                  setActiveScreen('agents');
+                }}
+                className="w-full py-2.5 px-1.5 flex items-center justify-between gap-3 text-left hover:bg-cyan-500/5 transition-colors group"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Icon className="w-4 h-4 text-cyan-300 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-slate-100 truncate group-hover:text-cyan-200">
+                      {agent.shortName}
+                    </div>
+                    <div
+                      className={`text-[10px] font-mono ${
+                        isRunning || isRecent ? 'text-emerald-400' : 'text-amber-300/85'
+                      }`}
+                    >
+                      {statusLabel}
+                      {latestRun ? ` · ${latestRun.durationMs}ms` : ''}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-end gap-[1.5px] h-3 shrink-0" aria-hidden="true">
+                  {WAVE_BAR_HEIGHTS.slice(0, 7).map((h, i) => (
+                    <span
+                      key={i}
+                      className="w-[2px] rounded-xs"
+                      style={{
+                        height: `${Math.max(25, Math.round((h / 16) * 100))}%`,
+                        backgroundColor: strokeColor,
+                        opacity: isRunning || isRecent ? 0.9 : 0.4,
+                      }}
+                    />
+                  ))}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-2 flex-1">
+          {FEATURED_AGENTS.map((agent) => {
+            const Icon = agent.icon;
+            const latestRun = agentRuns.find((r) => r.agentId === agent.id);
+            const isRunning = latestRun?.status === 'running';
+            const isRecent =
+              Boolean(latestRun) &&
+              Date.now() - createdAtToMs(latestRun?.createdAt) < 15 * 60_000;
+            const statusLabel = isRunning ? 'Active' : isRecent ? 'Ready' : 'Standby';
+            const strokeColor = ACCENT_WAVE_COLORS[agent.accent];
+
+            return (
+              <button
+                key={agent.id}
+                type="button"
+                onClick={() => {
+                  playStarkCue('nav');
+                  setSelectedAgentId(agent.id);
+                  setActiveScreen('agents');
+                }}
+                className={`hud-tile rounded-lg p-2.5 text-left flex flex-col justify-between gap-1.5 group ${
+                  isRunning || isRecent ? 'hud-tile-active' : ''
+                }`}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Icon className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  <span className="text-[11px] font-medium text-slate-100 truncate group-hover:text-cyan-200">
+                    {agent.shortName.replace(' Agent', '')}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`text-[10px] font-mono ${
+                      isRunning || isRecent ? 'text-emerald-400' : 'text-amber-300/85'
+                    }`}
+                  >
+                    {statusLabel}
+                  </span>
+                  <div className="flex items-end gap-[1.5px] h-3" aria-hidden="true">
+                    {WAVE_BAR_HEIGHTS.slice(0, 7).map((h, i) => (
+                      <span
+                        key={i}
+                        className="w-[2px] rounded-xs"
+                        style={{
+                          height: `${Math.max(25, Math.round((h / 16) * 100))}%`,
+                          backgroundColor: strokeColor,
+                          opacity: isRunning || isRecent ? 0.9 : 0.4,
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+
   return (
     <div className={emergencyStop ? 'space-y-4' : 'space-y-4 hud-dashboard-active'}>
-      {/* Cockpit Hero: Left System & Agents Wing | CENTER JARVIS ONLY | Right World Radar & Mission Wing */}
+      {/* Command Center Layout Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 min-w-0">
+          <span className="font-display font-semibold text-sm text-slate-100 tracking-wide">
+            Command Center
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="truncate">{userName}</span>
+          <span aria-hidden="true">·</span>
+          <span
+            className={`font-mono tabular-nums ${
+              emergencyStop ? 'text-rose-300' : 'text-emerald-300'
+            }`}
+          >
+            {emergencyStop ? 'Halted' : coreState === 'idle' ? 'Optimal' : coreState}
+          </span>
+        </div>
+
+        <div
+          role="group"
+          aria-label="Command Center layout"
+          className="flex items-center gap-1 p-1 rounded-lg bg-[#02060D] border border-cyan-500/20"
+        >
+          {(
+            [
+              { id: 'console', label: 'Console', icon: PanelTop },
+              { id: 'bento', label: 'Bento', icon: LayoutGrid },
+              { id: 'classic', label: 'Classic', icon: Columns3 },
+            ] as const
+          ).map((opt) => {
+            const Icon = opt.icon;
+            const active = layoutMode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  playStarkCue('nav');
+                  setLayoutMode(opt.id);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-cyan-500/20 text-cyan-200'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Dual Animated Signal Spectrum Bar Charts */}
+      <DualSpectrumTelemetry
+        agentRuns={agentRuns}
+        notificationsCount={notifications.length}
+        onOpenVoice={() => {
+          playStarkCue('nav');
+          setActiveScreen('voice');
+        }}
+        onOpenAgents={() => {
+          playStarkCue('nav');
+          setActiveScreen('agents');
+        }}
+      />
+
+      {/* LAYOUT 1: Console (Default — Top Command Strip + 8/4 Asymmetric Split) */}
+      {layoutMode === 'console' && (
+        <div className="space-y-4">
+          <section className="hud-panel rounded-xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums text-slate-300">
+                <span>
+                  Core{' '}
+                  <strong className="text-cyan-300">
+                    {telemetry && Number.isFinite(telemetry.neuralPercent)
+                      ? `${telemetry.neuralPercent.toFixed(0)}%`
+                      : '--'}
+                  </strong>
+                </span>
+                <span aria-hidden="true" className="text-slate-600">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveScreen('memory')}
+                  className="hover:text-cyan-200 transition-colors"
+                >
+                  Memory <strong className="text-cyan-300">{memories.length}</strong>
+                </button>
+                <span aria-hidden="true" className="text-slate-600">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveScreen('tasks')}
+                  className="hover:text-cyan-200 transition-colors"
+                >
+                  Open Tasks <strong className="text-amber-300">{openTasks.length}</strong>
+                </button>
+                <span aria-hidden="true" className="text-slate-600">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (workspaceAuthorized) setActiveScreen('integrations');
+                    else void onConnectWorkspace();
+                  }}
+                  className="hover:text-cyan-200 transition-colors"
+                >
+                  Suite{' '}
+                  <strong className={workspaceAuthorized ? 'text-emerald-300' : 'text-amber-300'}>
+                    {workspaceAuthorized ? 'Connected' : 'Connect'}
+                  </strong>
+                </button>
+              </div>
+              <span className="text-[11px] font-mono text-slate-500">
+                Voice: {wakeEnabled ? 'Wake Armed' : 'Standby'}
+              </span>
+            </div>
+            {commandForm(true)}
+          </section>
+
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+            {/* Main Left Column (8 cols): Core + Radar pair above Mission Timeline */}
+            <div className="xl:col-span-8 flex flex-col gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch">
+                <div className="md:col-span-7 flex flex-col">
+                  <JarvisCore3D
+                    state={coreState}
+                    audioLevel={audioLevel}
+                    heroCenterpiece
+                    className="flex-1 min-h-[290px]"
+                  />
+                </div>
+                <div className="md:col-span-5 flex flex-col [&>*]:flex-1">
+                  <MiniRadarPreview onOpenWindow={() => setActiveScreen('world_monitor')} />
+                </div>
+              </div>
+
+              {missionTimelineCard}
+            </div>
+
+            {/* Right Rail (4 cols): Compact System Gauges + Clean Agents List */}
+            <div className="xl:col-span-4 flex flex-col gap-4">
+              <section className="hud-panel rounded-xl p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xs font-display font-semibold tracking-wider uppercase text-cyan-200">
+                    System Load
+                  </h2>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                    {telemetry ? `${telemetry.heapUsedMb ?? 0} MB heap` : '--'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <RadialGauge
+                    label="CPU"
+                    value={telemetry ? telemetry.cpuPercent : null}
+                    strokeColor="#22d3ee"
+                  />
+                  <RadialGauge
+                    label="RAM"
+                    value={telemetry ? telemetry.memoryPercent : null}
+                    strokeColor="#38bdf8"
+                  />
+                  <RadialGauge
+                    label="Neural"
+                    value={telemetry ? telemetry.neuralPercent : null}
+                    strokeColor="#fbbf24"
+                  />
+                </div>
+              </section>
+
+              {agentsListCard('list')}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* LAYOUT 2: Bento Grid (Balanced 7/5 Top + 4/4/4 Bottom) */}
+      {layoutMode === 'bento' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+            <section className="xl:col-span-7 flex flex-col gap-3">
+              <JarvisCore3D
+                state={coreState}
+                audioLevel={audioLevel}
+                heroCenterpiece
+                className="flex-1 min-h-[320px]"
+              />
+              {commandForm(false)}
+            </section>
+
+            <div className="xl:col-span-5 flex flex-col gap-4">
+              <section className="hud-panel rounded-xl p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xs font-display font-semibold tracking-wider uppercase text-cyan-200">
+                    Live Telemetry
+                  </h2>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                    Load {telemetry && Number.isFinite(telemetry.loadAvg1m) ? telemetry.loadAvg1m.toFixed(2) : '--'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <RadialGauge
+                    label="CPU"
+                    value={telemetry ? telemetry.cpuPercent : null}
+                    strokeColor="#22d3ee"
+                  />
+                  <RadialGauge
+                    label="RAM"
+                    value={telemetry ? telemetry.memoryPercent : null}
+                    strokeColor="#38bdf8"
+                  />
+                  <RadialGauge
+                    label="Neural"
+                    value={telemetry ? telemetry.neuralPercent : null}
+                    strokeColor="#fbbf24"
+                  />
+                </div>
+              </section>
+
+              <section className="hud-panel rounded-xl p-4 flex-1 flex flex-col justify-between gap-3">
+                <h2 className="text-xs font-display font-semibold tracking-wider uppercase text-cyan-200">
+                  Quick Launch
+                </h2>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveScreen('tasks')}
+                    className="hud-tile rounded-lg px-3 py-2.5 text-left text-xs font-medium text-slate-200 hover:text-cyan-200 flex items-center gap-2"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    <span>Tasks ({openTasks.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveScreen('memory')}
+                    className="hud-tile rounded-lg px-3 py-2.5 text-left text-xs font-medium text-slate-200 hover:text-cyan-200 flex items-center gap-2"
+                  >
+                    <Database className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <span>Memory ({memories.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveScreen('voice')}
+                    className="hud-tile rounded-lg px-3 py-2.5 text-left text-xs font-medium text-slate-200 hover:text-cyan-200 flex items-center gap-2"
+                  >
+                    <Mic className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>Voice Studio</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (workspaceAuthorized) setActiveScreen('integrations');
+                      else void onConnectWorkspace();
+                    }}
+                    className="hud-tile rounded-lg px-3 py-2.5 text-left text-xs font-medium text-slate-200 hover:text-cyan-200 flex items-center gap-2"
+                  >
+                    <Globe className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>{workspaceAuthorized ? 'Workspace' : 'Connect Suite'}</span>
+                  </button>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
+            <div className="flex flex-col [&>*]:flex-1">
+              <MiniRadarPreview onOpenWindow={() => setActiveScreen('world_monitor')} />
+            </div>
+            <div className="flex flex-col">{missionTimelineCard}</div>
+            <div className="flex flex-col">{agentsListCard('grid')}</div>
+          </div>
+        </div>
+      )}
+
+      {/* LAYOUT 3: Classic Spatial (3-Wing Symmetric Cockpit) */}
+      {layoutMode === 'classic' && (
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
         {/* Left Wing: System Telemetry Overview + Active Agents */}
         <div className="xl:col-span-3 flex flex-col gap-4">
@@ -373,7 +983,7 @@ const DASHBOARD_TAB_KEY = 'jarvis_dashboard_workspace_tab';
                   <ChevronRight className="w-3 h-3 text-slate-500" />
                 </div>
                 <div className="text-[11px] font-mono text-emerald-300 truncate mt-0.5">
-                  {wakeEnabled ? `Wake (${wakeClapCount}/2)` : 'Standby'}
+                  {wakeEnabled ? 'Wake Armed' : 'Standby'}
                 </div>
               </button>
 
@@ -525,13 +1135,13 @@ const DASHBOARD_TAB_KEY = 'jarvis_dashboard_workspace_tab';
                       : 'border-cyan-500/25 bg-[#02060D] text-slate-300 hover:bg-cyan-500/10'
                   } disabled:opacity-45`}
                 >
-                  {wakeEnabled ? `Wake (${wakeClapCount}/2)` : '2-Clap Wake'}
+                  {wakeEnabled ? 'Wake Armed' : 'Voice Wake'}
                 </button>
               </div>
             </div>
             {wakeEnabled && (
               <div className="text-[11px] font-mono text-cyan-300/90">
-                Clap Wake · {wakeClapCount}/2 Claps · {wakeStatusText}
+                Voice Wake · {wakeStatusText}
               </div>
             )}
           </form>
@@ -662,6 +1272,7 @@ const DASHBOARD_TAB_KEY = 'jarvis_dashboard_workspace_tab';
           </section>
         </div>
       </div>
+      )}
 
       {/* Consolidated Command Center Lower Workspace Tabs */}
       <div className="space-y-4 pt-1">
@@ -692,7 +1303,18 @@ const DASHBOARD_TAB_KEY = 'jarvis_dashboard_workspace_tab';
             ))}
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                playStarkCue('activate');
+                setActiveScreen('markets');
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-teal-500/35 bg-[#020A0E] text-xs font-medium text-teal-200 hover:border-teal-300/60 transition-colors whitespace-nowrap"
+            >
+              <TrendingUp className="w-3.5 h-3.5 text-teal-400" />
+              Live Markets &amp; Crypto
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -873,7 +1495,7 @@ const DASHBOARD_TAB_KEY = 'jarvis_dashboard_workspace_tab';
                       target: 'integrations' as const,
                     },
                     {
-                      name: '2-Clap Wake',
+                      name: 'Voice Wake',
                       status: wakeEnabled ? 'Armed' : 'Standby',
                       ok: wakeEnabled,
                       target: 'settings' as const,

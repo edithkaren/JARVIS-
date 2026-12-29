@@ -55,6 +55,8 @@ const SCREEN_COMMANDS: Array<{ screen: NavScreen; label: string; hint: string }>
   { screen: 'memory', label: 'Semantic Memory', hint: 'Alt+8' },
   { screen: 'chat', label: 'Conversations', hint: 'Alt+9' },
   { screen: 'live_feed', label: 'Live Feed & News', hint: 'Alt+0' },
+  { screen: 'markets', label: 'Markets & Crypto Analysis', hint: 'Go' },
+  { screen: 'suit_lab', label: 'Mark IV Suit Lab', hint: 'Go' },
   { screen: 'knowledge', label: 'Knowledge Base', hint: 'Go' },
   { screen: 'integrations', label: 'Tools & Workspace', hint: 'Go' },
   { screen: 'settings', label: 'Settings', hint: 'Go' },

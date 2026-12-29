@@ -35,46 +35,32 @@ export function WakeBootGate({
   const emergencyStop = useJarvisStore((s) => s.emergencyStop);
   const wakeEnabled = useJarvisStore((s) => s.wakeEnabled);
   const wakeStage = useJarvisStore((s) => s.wakeStage);
-  const wakeClapCount = useJarvisStore((s) => s.wakeClapCount);
   const wakeTranscript = useJarvisStore((s) => s.wakeTranscript);
   const wakeStatusText = useJarvisStore((s) => s.wakeStatusText);
   const customWakePhrases = useJarvisStore((s) => s.customWakePhrases);
   const setWakeEnabled = useJarvisStore((s) => s.setWakeEnabled);
 
   const primaryPhrase = customWakePhrases[0] || 'Wake up JARVIS';
-  const clapOneDone = awakening || wakeClapCount >= 1 || wakeStage === 'woken';
-  const clapTwoDone =
-    awakening ||
-    wakeClapCount >= 2 ||
-    wakeStage === 'awaiting_phrase' ||
-    wakeStage === 'verifying' ||
-    wakeStage === 'woken';
   const voiceActive = wakeStage === 'awaiting_phrase' || wakeStage === 'verifying';
   const voiceDone = awakening || wakeStage === 'woken';
 
   const statusHeadline = awakening || wakeStage === 'woken'
-    ? 'Wake Protocol Verified · Opening Command Center'
+    ? 'Voice Wake Verified · Opening Command Center'
     : emergencyStop
-      ? 'System Halted · Resume to Arm Wake Listener'
-      : wakeStage === 'awaiting_phrase'
-        ? `Double Clap Confirmed · Say "${primaryPhrase}"`
-        : wakeStage === 'verifying'
-          ? 'Verifying Voice Wake Command...'
-          : wakeStage === 'clap_1'
-            ? 'First Clap Detected · Clap Once More'
-            : wakeEnabled
-              ? 'Clap Twice & Speak Wake Command'
-              : 'Microphone Standby · Arm Listener to Begin';
+      ? 'System Halted · Resume to Arm Voice Wake'
+      : wakeStage === 'verifying'
+        ? 'Verifying Voice Wake Command...'
+        : wakeEnabled
+          ? `Listening · Say "${primaryPhrase}"`
+          : 'Microphone Standby · Arm Listener to Begin';
 
   const visualCoreState = awakening || wakeStage === 'woken'
     ? 'speaking'
     : emergencyStop
       ? 'halted'
-      : voiceActive
+      : voiceActive || wakeEnabled
         ? 'listening'
-        : wakeStage === 'clap_1'
-          ? 'alert'
-          : coreState;
+        : coreState;
 
   const handleToggleMic = () => {
     playStarkCue(wakeEnabled ? 'nav' : 'activate');
@@ -110,15 +96,16 @@ export function WakeBootGate({
               }`}
             />
             <span>
-              {awakening ? 'Initializing OS Modules' : 'Wake-Up Protocol Required'}
+              {awakening ? 'Initializing OS Modules' : 'Voice Wake-Up Required'}
             </span>
           </div>
           <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-[0.18em] text-slate-100">
             J.A.R.V.I.S
           </h1>
           <p className="text-xs sm:text-sm text-slate-400">
-            Welcome, <span className="text-cyan-200 font-medium">{userName}</span>. Complete the
-            double-clap and voice wake command to launch the Command Center.
+            Welcome, <span className="text-cyan-200 font-medium">{userName}</span>. Say{' '}
+            <span className="text-cyan-200 font-medium">&ldquo;{primaryPhrase}&rdquo;</span> to
+            launch the Command Center.
           </p>
         </div>
 
@@ -135,7 +122,7 @@ export function WakeBootGate({
           />
         </div>
 
-        {/* Wake Protocol Console */}
+        {/* Voice Wake Console */}
         <div
           className={`w-full hud-panel rounded-xl p-5 sm:p-6 space-y-5 transition-colors duration-500 ${
             awakening || voiceDone
@@ -169,62 +156,30 @@ export function WakeBootGate({
             </div>
           </div>
 
-          {/* 3-Step Visual Wake Tracker */}
-          <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
-            <div
-              className={`rounded-lg border px-3 py-2.5 flex flex-col items-center gap-1.5 text-center transition-all ${
-                clapOneDone
-                  ? 'border-emerald-400/55 bg-emerald-500/12 text-emerald-200'
+          {/* Single-Step Voice Wake Indicator */}
+          <div
+            className={`rounded-lg border px-4 py-3 flex items-center justify-center gap-2.5 text-center transition-all ${
+              voiceDone
+                ? 'border-emerald-400/55 bg-emerald-500/12 text-emerald-200'
+                : voiceActive
+                  ? 'border-amber-400/65 bg-amber-500/14 text-amber-200'
                   : wakeEnabled
-                    ? 'border-cyan-500/35 bg-cyan-500/5 text-slate-200'
+                    ? 'border-cyan-400/45 bg-cyan-500/10 text-cyan-100'
                     : 'border-slate-700/70 bg-[#02060D] text-slate-400'
-              }`}
-            >
-              {clapOneDone ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-              ) : (
-                <span className="font-mono text-xs font-semibold text-cyan-300">01</span>
-              )}
-              <span className="text-xs font-medium whitespace-nowrap">Clap 1</span>
-            </div>
-
-            <div
-              className={`rounded-lg border px-3 py-2.5 flex flex-col items-center gap-1.5 text-center transition-all ${
-                clapTwoDone
-                  ? 'border-emerald-400/55 bg-emerald-500/12 text-emerald-200'
-                  : clapOneDone
-                    ? 'border-amber-400/55 bg-amber-500/10 text-amber-200 animate-pulse'
-                    : 'border-slate-700/70 bg-[#02060D] text-slate-400'
-              }`}
-            >
-              {clapTwoDone ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-              ) : (
-                <span className="font-mono text-xs font-semibold text-cyan-300">02</span>
-              )}
-              <span className="text-xs font-medium whitespace-nowrap">Clap 2</span>
-            </div>
-
-            <div
-              className={`rounded-lg border px-3 py-2.5 flex flex-col items-center gap-1.5 text-center transition-all ${
-                voiceDone
-                  ? 'border-emerald-400/55 bg-emerald-500/12 text-emerald-200'
-                  : voiceActive
-                    ? 'border-amber-400/65 bg-amber-500/14 text-amber-200 animate-pulse'
-                    : 'border-slate-700/70 bg-[#02060D] text-slate-400'
-              }`}
-            >
-              {voiceDone ? (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-              ) : (
-                <Volume2
-                  className={`w-4 h-4 ${voiceActive ? 'text-amber-300' : 'text-cyan-300'}`}
-                />
-              )}
-              <span className="text-xs font-medium truncate max-w-full" title={primaryPhrase}>
-                "{primaryPhrase}"
-              </span>
-            </div>
+            }`}
+          >
+            {voiceDone ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            ) : (
+              <Volume2
+                className={`w-4 h-4 shrink-0 ${
+                  voiceActive ? 'text-amber-300' : wakeEnabled ? 'text-cyan-300' : 'text-slate-500'
+                }`}
+              />
+            )}
+            <span className="text-xs font-mono uppercase tracking-wider truncate" title={primaryPhrase}>
+              Voice Wake Phrase: &ldquo;{primaryPhrase}&rdquo;
+            </span>
           </div>
 
           {/* Primary Microphone Control + Progress Bar During Unlock */}
@@ -250,7 +205,7 @@ export function WakeBootGate({
                   className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
                 >
                   <Play className="w-4 h-4" />
-                  <span>Resume & Arm Wake Mic</span>
+                  <span>Resume & Arm Voice Wake</span>
                 </button>
               ) : (
                 <button
@@ -265,7 +220,7 @@ export function WakeBootGate({
                   {wakeEnabled ? (
                     <>
                       <Mic className="w-4 h-4 animate-pulse" />
-                      <span>Listening for 2 Claps · Pause Mic</span>
+                      <span>Listening for Voice Wake · Pause Mic</span>
                     </>
                   ) : (
                     <>
@@ -278,7 +233,7 @@ export function WakeBootGate({
             </div>
           )}
 
-          {/* Always-accessible Clap & Voice Trigger Sensitivity Sliders */}
+          {/* Voice Wake Sensitivity & Noise Gate Sliders */}
           {!awakening && <WakeCalibrationSliders compact />}
         </div>
 

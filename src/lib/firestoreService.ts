@@ -26,6 +26,7 @@ import type {
   AutomationRecord,
   ChatMessageRecord,
   ConversationRecord,
+  CryptoPortfolioHolding,
   KnowledgeDocRecord,
   MemoryLayer,
   MemoryRecord,
@@ -133,6 +134,10 @@ export async function updateUserPreferences(
       | 'voicePitch'
       | 'voiceSpeed'
       | 'wakePhrases'
+      | 'savedWatchlist'
+      | 'radarRules'
+      | 'agentPromptPresets'
+      | 'cryptoPortfolio'
       | 'emergencyStop'
     >
   >,
@@ -162,6 +167,71 @@ export async function updateUserPreferences(
         .map((p) => p.trim())
         .filter((p) => p.length >= 2 && p.length <= 64)
         .slice(0, 8);
+    }
+    if (updates.savedWatchlist !== undefined) {
+      nextUpdates.savedWatchlist = updates.savedWatchlist.slice(0, 20).map((item) => ({
+        id: String(item.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || `city_${Date.now()}`,
+        label: String(item.label || 'Sector').trim().slice(0, 100) || 'Sector',
+        lat: Math.max(-90, Math.min(90, Number(item.lat) || 0)),
+        lon: Math.max(-180, Math.min(180, Number(item.lon) || 0)),
+        addedAt: Math.max(0, Math.round(Number(item.addedAt) || Date.now())),
+      }));
+    }
+    if (updates.radarRules !== undefined) {
+      nextUpdates.radarRules = updates.radarRules.slice(0, 25).map((r) => {
+        const cleanRule: Record<string, unknown> = {
+          id: String(r.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || `rr_${Date.now()}`,
+          name: String(r.name || 'Radar Alert').trim().slice(0, 120) || 'Radar Alert',
+          region: String(r.region || 'Global').trim().slice(0, 100) || 'Global',
+          metric: r.metric,
+          operator: r.operator === 'lte' ? 'lte' : 'gte',
+          threshold: Number.isFinite(Number(r.threshold)) ? Number(r.threshold) : 0,
+          severity: r.severity,
+          enabled: Boolean(r.enabled),
+          autoRunAgent: Boolean(r.autoRunAgent),
+          targetAgent: String(r.targetAgent || 'personal_assistant').slice(0, 64),
+          actionPrompt: String(r.actionPrompt || 'Summarize alert impact.').trim().slice(0, 2000) || 'Summarize alert impact.',
+          cooldownMinutes: Math.max(1, Math.min(1440, Math.round(Number(r.cooldownMinutes) || 30))),
+          triggerCount: Math.max(0, Math.round(Number(r.triggerCount) || 0)),
+          createdAt: Math.max(0, Math.round(Number(r.createdAt) || Date.now())),
+        };
+        if (typeof r.lastTriggeredAt === 'number' && Number.isFinite(r.lastTriggeredAt) && r.lastTriggeredAt >= 0) {
+          cleanRule.lastTriggeredAt = Math.round(r.lastTriggeredAt);
+        }
+        return cleanRule;
+      });
+    }
+    if (updates.agentPromptPresets !== undefined) {
+      nextUpdates.agentPromptPresets = updates.agentPromptPresets.slice(0, 25).map((p) => ({
+        id: String(p.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || `ap_${Date.now()}`,
+        name: String(p.name || 'Preset').trim().slice(0, 100) || 'Preset',
+        agentId: String(p.agentId || 'personal_assistant').slice(0, 64),
+        prompt: String(p.prompt || '').trim().slice(0, 4000) || 'Run analysis.',
+        createdAt: Math.max(0, Math.round(Number(p.createdAt) || Date.now())),
+      }));
+    }
+    if (updates.cryptoPortfolio !== undefined) {
+      nextUpdates.cryptoPortfolio = updates.cryptoPortfolio.slice(0, 30).map((h: CryptoPortfolioHolding) => {
+        const rawSymbol = String(h.symbol || 'ASSET').trim().toUpperCase().slice(0, 16) || 'ASSET';
+        const rawName = String(h.name || rawSymbol).trim().slice(0, 80) || rawSymbol;
+        const cleanQty = Number(h.quantity);
+        const cleanAvg = Number(h.avgBuyPriceUsd);
+        const cleanHolding: Record<string, unknown> = {
+          id: String(h.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || `cp_${Date.now()}`,
+          symbol: rawSymbol,
+          name: rawName,
+          quantity: Number.isFinite(cleanQty) ? Math.max(0, Math.min(1_000_000_000_000, cleanQty)) : 0,
+          avgBuyPriceUsd: Number.isFinite(cleanAvg) ? Math.max(0, Math.min(1_000_000_000, cleanAvg)) : 0,
+          updatedAt: Math.max(0, Math.round(Number(h.updatedAt) || Date.now())),
+        };
+        if (typeof h.assetId === 'string' && h.assetId.trim().length > 0) {
+          cleanHolding.assetId = h.assetId.trim().slice(0, 64);
+        }
+        if (typeof h.note === 'string' && h.note.trim().length > 0) {
+          cleanHolding.note = h.note.trim().slice(0, 160);
+        }
+        return cleanHolding;
+      });
     }
     if (updates.emergencyStop !== undefined) {
       nextUpdates.emergencyStop = Boolean(updates.emergencyStop);
@@ -328,6 +398,47 @@ export async function createMemoryRecord(input: {
     return ref.id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateMemoryRecord(
+  id: string,
+  updates: Partial<
+    Pick<MemoryRecord, 'layer' | 'title' | 'content' | 'sourceType' | 'tags' | 'embedding' | 'pinned'>
+  >,
+): Promise<void> {
+  const path = `memories/${id}`;
+  try {
+    const nextUpdates: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (updates.layer !== undefined) {
+      nextUpdates.layer = updates.layer;
+    }
+    if (updates.title !== undefined) {
+      nextUpdates.title = updates.title.trim().slice(0, 160) || 'Untitled Memory';
+    }
+    if (updates.content !== undefined) {
+      nextUpdates.content = updates.content.trim().slice(0, 16000) || '—';
+    }
+    if (updates.sourceType !== undefined) {
+      nextUpdates.sourceType = updates.sourceType;
+    }
+    if (updates.tags !== undefined) {
+      nextUpdates.tags = updates.tags
+        .map((t) => String(t).trim().slice(0, 40))
+        .filter(Boolean)
+        .slice(0, 10);
+    }
+    if (updates.embedding !== undefined) {
+      nextUpdates.embedding = updates.embedding.slice(0, 3072);
+    }
+    if (updates.pinned !== undefined) {
+      nextUpdates.pinned = Boolean(updates.pinned);
+    }
+    await updateDoc(doc(db, 'memories', id), nextUpdates);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

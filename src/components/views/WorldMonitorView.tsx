@@ -20,9 +20,11 @@ import {
   Search,
   ShieldAlert,
   Sparkles,
+  Star,
   Trophy,
   Waves,
   Wind,
+  X,
   Zap,
 } from 'lucide-react';
 import { authedFetch } from '../../lib/apiClient';
@@ -56,6 +58,7 @@ import type {
   IndiaTrendsResponse,
   MeteorologicalSeverityAlert,
   SatelliteRadarManifest,
+  SavedWatchlistCity,
   SimulatedLightningFlash,
   WeatherForecastResponse,
   WeatherPastHourlyPoint,
@@ -67,6 +70,7 @@ import type {
 interface WorldMonitorViewProps {
   onMinimizeWindow: () => void;
   onScanRegionIntel: (prompt: string) => Promise<void>;
+  onSyncWatchlist?: (cities: SavedWatchlistCity[]) => Promise<void> | void;
 }
 
 type SignalLayer = 'all' | 'network' | 'orbital' | 'air_sea' | 'thermal';
@@ -397,11 +401,15 @@ const TREND_META: Record<
 export function WorldMonitorView({
   onMinimizeWindow,
   onScanRegionIntel,
+  onSyncWatchlist,
 }: WorldMonitorViewProps) {
   const emergencyStop = useJarvisStore((s) => s.emergencyStop);
   const hudViewMode = useJarvisStore((s) => s.hudViewMode);
   const radarRules = useJarvisStore((s) => s.radarRules);
   const radarAlertHistory = useJarvisStore((s) => s.radarAlertHistory);
+  const savedWatchlist = useJarvisStore((s) => s.savedWatchlist);
+  const toggleWatchlistCity = useJarvisStore((s) => s.toggleWatchlistCity);
+  const removeWatchlistCity = useJarvisStore((s) => s.removeWatchlistCity);
   const addRadarRule = useJarvisStore((s) => s.addRadarRule);
   const setLatestRadarSnapshot = useJarvisStore((s) => s.setLatestRadarSnapshot);
   const pushNotification = useJarvisStore((s) => s.pushNotification);
@@ -1735,6 +1743,93 @@ export function WorldMonitorView({
           );
         })}
       </div>
+
+      {/* Synced Saved Watchlist Bar (Quick Jump & Star Current Sector) */}
+      {(radarTab === 'overview' || radarTab === 'satellite') && (() => {
+        const isCurrentStarred = savedWatchlist.some(
+          (c) =>
+            c.label.trim().toLowerCase() === targetCoords.label.trim().toLowerCase() ||
+            (Math.abs(c.lat - targetCoords.lat) < 0.08 && Math.abs(c.lon - targetCoords.lon) < 0.08),
+        );
+        return (
+          <section className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl border border-cyan-500/20 bg-[#030914]/90">
+            <button
+              type="button"
+              onClick={() => {
+                playStarkCue('confirm');
+                const added = toggleWatchlistCity({
+                  label: targetCoords.label,
+                  lat: targetCoords.lat,
+                  lon: targetCoords.lon,
+                });
+                void onSyncWatchlist?.(useJarvisStore.getState().savedWatchlist);
+                pushNotification({
+                  title: added ? 'Saved to Watchlist' : 'Removed from Watchlist',
+                  message: `${targetCoords.label} synced to your account.`,
+                  level: added ? 'success' : 'info',
+                });
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors shrink-0 ${
+                isCurrentStarred
+                  ? 'border-amber-400/55 bg-amber-500/18 text-amber-200'
+                  : 'border-cyan-500/25 bg-[#02060D] text-slate-300 hover:border-amber-400/40 hover:text-amber-200'
+              }`}
+            >
+              <Star className={`w-3.5 h-3.5 ${isCurrentStarred ? 'fill-amber-300 text-amber-300' : ''}`} />
+              {isCurrentStarred ? 'Saved' : `Save ${targetCoords.label}`}
+            </button>
+
+            <div className="h-4 w-px bg-cyan-500/20 hidden sm:block" aria-hidden="true" />
+
+            {savedWatchlist.length === 0 ? (
+              <span className="text-[11px] font-mono text-slate-500">
+                Star any city to pin it to your account-synced watchlist.
+              </span>
+            ) : (
+              <div className="flex items-center gap-1.5 overflow-x-auto max-w-full">
+                {savedWatchlist.map((city) => {
+                  const active =
+                    city.label.trim().toLowerCase() === targetCoords.label.trim().toLowerCase();
+                  return (
+                    <div
+                      key={city.id}
+                      className={`inline-flex items-center gap-1 rounded-lg border pl-2.5 pr-1 py-1 text-[11px] shrink-0 transition-colors ${
+                        active
+                          ? 'border-cyan-400/55 bg-cyan-500/18 text-cyan-100'
+                          : 'border-cyan-500/20 bg-[#02060D] text-slate-300 hover:border-cyan-400/40'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playStarkCue('nav');
+                          setLockedTarget({ lat: city.lat, lon: city.lon, label: city.label });
+                          setGlobeAutoSpin(false);
+                          pingWaveRef.current = performance.now();
+                        }}
+                        className="font-medium whitespace-nowrap"
+                      >
+                        {city.label}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          removeWatchlistCity(city.id);
+                          void onSyncWatchlist?.(useJarvisStore.getState().savedWatchlist);
+                        }}
+                        className="p-0.5 text-slate-500 hover:text-rose-400"
+                        aria-label={`Remove ${city.label} from watchlist`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* 24-Hour Time-Lapse Replay Slider (Overview & Satellite) */}
       {(radarTab === 'overview' || radarTab === 'satellite') && (

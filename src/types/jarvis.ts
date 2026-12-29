@@ -11,6 +11,8 @@ export type NavScreen =
   | 'integrations'
   | 'tasks'
   | 'memory'
+  | 'markets'
+  | 'suit_lab'
   | 'settings';
 
 export type HudViewMode = 'holographic' | 'wireframe';
@@ -31,7 +33,6 @@ export interface HudAudioProfile {
 export type WakeStage =
   | 'off'
   | 'armed'
-  | 'clap_1'
   | 'awaiting_phrase'
   | 'verifying'
   | 'woken'
@@ -129,6 +130,7 @@ export interface MemoryRecord {
   sourceType: 'verified' | 'retrieved' | 'inferred';
   tags: string[];
   embedding: number[];
+  pinned?: boolean;
   createdAt: unknown;
   updatedAt: unknown;
   similarity?: number;
@@ -291,6 +293,58 @@ export interface AuditLogRecord {
   createdAt: unknown;
 }
 
+export interface SavedWatchlistCity {
+  id: string;
+  label: string;
+  lat: number;
+  lon: number;
+  addedAt: number;
+}
+
+export interface AgentPromptPreset {
+  id: string;
+  name: string;
+  agentId: AgentId;
+  prompt: string;
+  createdAt: number;
+}
+
+export interface SyncedRadarAlertRule {
+  id: string;
+  name: string;
+  region: string;
+  metric:
+    | 'aqi'
+    | 'wind_kmh'
+    | 'gust_kmh'
+    | 'precip_mm'
+    | 'pressure_low_hpa'
+    | 'storm_count'
+    | 'lightning_rate';
+  operator: 'gte' | 'lte';
+  threshold: number;
+  severity: 'advisory' | 'watch' | 'warning' | 'critical';
+  enabled: boolean;
+  autoRunAgent: boolean;
+  targetAgent: AgentId;
+  actionPrompt: string;
+  cooldownMinutes: number;
+  lastTriggeredAt?: number;
+  triggerCount: number;
+  createdAt: number;
+}
+
+export interface CryptoPortfolioHolding {
+  id: string;
+  symbol: string;
+  name: string;
+  quantity: number;
+  avgBuyPriceUsd: number;
+  assetId?: string;
+  note?: string;
+  updatedAt: number;
+}
+
 export interface UserProfileRecord {
   uid: string;
   email: string;
@@ -300,6 +354,10 @@ export interface UserProfileRecord {
   voicePitch?: number;
   voiceSpeed?: number;
   wakePhrases?: string[];
+  savedWatchlist?: SavedWatchlistCity[];
+  radarRules?: SyncedRadarAlertRule[];
+  agentPromptPresets?: AgentPromptPreset[];
+  cryptoPortfolio?: CryptoPortfolioHolding[];
   emergencyStop: boolean;
   createdAt: unknown;
   updatedAt: unknown;
@@ -686,3 +744,90 @@ export interface SimulatedLightningFlash {
   intensity: number;
   region?: string;
 }
+
+export type MarketAssetKind = 'stock' | 'crypto';
+export type MarketTrendSignal = 'bullish' | 'neutral' | 'bearish';
+
+export interface MarketHistoryPoint {
+  label: string;
+  timestamp: number;
+  price: number;
+  volume?: number;
+}
+
+export interface MarketAssetQuote {
+  id: string;
+  symbol: string;
+  name: string;
+  kind: MarketAssetKind;
+  currency: string;
+  price: number;
+  change24hPct: number;
+  change7dPct: number;
+  high24h: number;
+  low24h: number;
+  marketCap: number | null;
+  volume24h: number | null;
+  rsi14: number | null;
+  smaShort: number | null;
+  volatilityPct: number;
+  signal: MarketTrendSignal;
+  exchange?: string;
+  imageUrl?: string;
+  sparkline: MarketHistoryPoint[];
+  updatedAt: number;
+}
+
+export interface TrendingCryptoItem {
+  id: string;
+  symbol: string;
+  name: string;
+  marketCapRank: number | null;
+  priceUsd: number | null;
+  change24hPct: number | null;
+  thumb?: string;
+  url: string;
+}
+
+export interface MarketsOverviewResponse {
+  stocks: MarketAssetQuote[];
+  crypto: MarketAssetQuote[];
+  trendingCrypto: TrendingCryptoItem[];
+  fetchedAt: number;
+  cached: boolean;
+  warnings: string[];
+}
+
+export interface MarketAnalysisResponse {
+  symbol: string;
+  kind: MarketAssetKind;
+  analysis: string;
+  generatedAt: number;
+}
+
+export type AiLaunchKind = 'product' | 'model';
+
+export interface AiProductLaunchItem {
+  id: string;
+  title: string;
+  summary: string;
+  kind: AiLaunchKind;
+  sourceName: string;
+  url: string;
+  publishedAtMs: number;
+  publishedLabel: string;
+  metricLabel?: string;
+  tag: string;
+}
+
+export interface AiLaunchesResponse {
+  items: AiProductLaunchItem[];
+  fetchedAt: number;
+  cached: boolean;
+  counts: {
+    all: number;
+    product: number;
+    model: number;
+  };
+}
+
